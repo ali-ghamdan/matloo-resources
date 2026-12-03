@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Temporary build/conversion artifacts
+*.sqlite.tmp
+*.sqlite-wal
+*.sqlite-shm
+.tmp/
+
+# Environment & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db
