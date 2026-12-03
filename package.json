@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Unified Quranic resource builders and generated SQLite artifacts for Matloo.",
   "scripts": {
-    "convert:quranpedia": "bun run scripts/convert-quranpedia-tafsir.ts",
+    "tafsir:quranpedia": "bun run scripts/quranpediaTafsirBooks.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test"
   },

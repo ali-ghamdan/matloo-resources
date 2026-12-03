@@ -1,12 +1,12 @@
 # matloo-resources
 
-Unified resource conversion scripts, Zod validation schemas, and generated SQLite artifacts for Matloo.
+Unified resource builder scripts, generated SQLite artifacts, and `resources/manifest.json` for [Matloo](https://github.com/ali-ghamdan/matloo).
 
 ## Project Structure
 
-- `scripts/` — Bun TypeScript scripts for converting external resources into unified formats.
-- `resources/` — Generated output files (tracked in Git; not ignored in `.gitignore`).
-- `utils/` — Shared Zod schemas (`schemas.ts`), Quranpedia parser (`quranpedia.ts`), and unified SQLite writer/verifier (`sqlite.ts`).
+- `scripts/quranpediaTafsirBooks.ts` — Downloads allowed Quranpedia tafsir dumps (`.json.gz`), decompresses them, builds SQLite databases, and rewrites `resources/manifest.json`.
+- `resources/tafsir/<book_slug>/<book_slug>.sqlite` — Generated SQLite database per tafsir book.
+- `resources/manifest.json` — Matloo resource manager manifest (`version: 1`, `resources[]` with SHA-256 checksums, sizes, and download URLs).
 
 ## Prerequisites
 
@@ -18,23 +18,29 @@ Unified resource conversion scripts, Zod validation schemas, and generated SQLit
 bun install
 ```
 
-## Convert Quranpedia Tafsir Books to Unified SQLite
-
-Single `.json.gz` file:
+## Build Quranpedia Tafsir SQLite Files & Manifest
 
 ```bash
-bun run convert:quranpedia -- --input ./tafsir-book-3.json.gz --output resources/tafsir
+bun run tafsir:quranpedia
 ```
 
-Directory of `.json.gz` files with `books.json.gz` metadata:
+Override the download URL base if needed:
 
 ```bash
-bun run convert:quranpedia -- --input ./quranpedia-tafsirs --books-meta ./books.json.gz --output resources/tafsir
+RESOURCES_BASE_URL="https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main" bun run tafsir:quranpedia
 ```
+
+Edit `allowed_books` in `scripts/quranpediaTafsirBooks.ts` to add or remove tafsir books from [Quranpedia Dumps](https://quranpedia.net/dumps).
+
+## Tafsir SQLite Schema
+
+Each `resources/tafsir/<book_slug>/<book_slug>.sqlite` contains two tables:
+
+* `book`: `id`, `source_id`, `name`, `short_name`, `author`, `author_full_name`, `language`, `publisher`, `edition`, `publish_year`, `description`, `source`, `source_version`, `generated_at`
+* `verses`: `id`, `surah`, `ayah`, `text` (with `UNIQUE(surah, ayah)` and index `idx_verses_surah_ayah`)
 
 ## Verification
 
 ```bash
 bun run typecheck
-bun test
 ```

@@ -1,0 +1,325 @@
+{
+  "version": 1,
+  "resources": [
+    {
+      "id": "al_mukhtasar",
+      "type": "tafsir",
+      "name_ar": "المختصر في تفسير القرآن الكريم",
+      "description_ar": "المختصر في تفسير القرآن الكريم — مركز تفسير للدراسات القرآنية",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "al_mukhtasar.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/al_mukhtasar/al_mukhtasar.sqlite",
+          "sha256": "5866847e10eab0b0eecb7a4dca1eb81553aed49bc89f0ef5f486791eb25f9284",
+          "size": 2772992
+        }
+      ]
+    },
+    {
+      "id": "ibn_abi_zamanin",
+      "type": "tafsir",
+      "name_ar": "تفسير القرآن العزيز",
+      "description_ar": "تفسير القرآن العزيز — أبو عبد الله محمد بن عبد الله بن أبي زمنين",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "ibn_abi_zamanin.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/ibn_abi_zamanin/ibn_abi_zamanin.sqlite",
+          "sha256": "81fb4b53b15c16f023e2c18af666bdf9b1363ffb86fd28de8aa4a20a46bfd89e",
+          "size": 4882432
+        }
+      ]
+    },
+    {
+      "id": "ibn_kathir",
+      "type": "tafsir",
+      "name_ar": "تفسير القرآن العظيم",
+      "description_ar": "تفسير القرآن العظيم (تفسير ابن كثير) — طبعة دار طيبة",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "ibn_kathir.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/ibn_kathir/ibn_kathir.sqlite",
+          "sha256": "16c72d937b14be7cb151eac026046a14b0d08a52146d3ffc6fc4a86d949e976a",
+          "size": 46690304
+        }
+      ]
+    },
+    {
+      "id": "al_tabari",
+      "type": "tafsir",
+      "name_ar": "جامع البيان في تأويل آي القرآن",
+      "description_ar": "جامع البيان في تأويل آي القرآن (تفسير الطبري) — أبو جعفر محمد بن جرير الطبري",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "al_tabari.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/al_tabari/al_tabari.sqlite",
+          "sha256": "3c1aee23bee5a75df046144ca8e320385e022f57bae9503486e5236519f4379f",
+          "size": 69316608
+        }
+      ]
+    },
+    {
+      "id": "al_saadi",
+      "type": "tafsir",
+      "name_ar": "تيسير الكريم الرحمن في تفسير كلام المنان",
+      "description_ar": "تيسير الكريم الرحمن في تفسير كلام المنان (تفسير السعدي)",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "al_saadi.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/al_saadi/al_saadi.sqlite",
+          "sha256": "b2b9bcc07a3e52df2627fb437cffac711d6c97a255d1984b6b01a2fa068f15fa",
+          "size": 47796224
+        }
+      ]
+    },
+    {
+      "id": "al_baghawi",
+      "type": "tafsir",
+      "name_ar": "معالم التنزيل",
+      "description_ar": "معالم التنزيل (تفسير البغوي) — محيي السنة أبو محمد الحسين بن مسعود البغوي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "al_baghawi.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/al_baghawi/al_baghawi.sqlite",
+          "sha256": "556656fed431018ee887e6c3c487dc594860ca9c9a2dc14bc55ed5b066edd952",
+          "size": 46764032
+        }
+      ]
+    },
+    {
+      "id": "adwa_al_bayan",
+      "type": "tafsir",
+      "name_ar": "أضواء البيان في إيضاح القرآن بالقرآن",
+      "description_ar": "أضواء البيان في إيضاح القرآن بالقرآن — الشيخ محمد الأمين الشنقيطي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "adwa_al_bayan.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/adwa_al_bayan/adwa_al_bayan.sqlite",
+          "sha256": "c2d5333cfa1198d5dc9f1505b348fa4b7506891dcfc8e55b89604df87a62d7d3",
+          "size": 22896640
+        }
+      ]
+    },
+    {
+      "id": "ibn_al_mundhir",
+      "type": "tafsir",
+      "name_ar": "تفسير القرآن",
+      "description_ar": "تفسير القرآن (تفسير ابن المنذر) — أبو بكر محمد بن إبراهيم بن المنذر النيسابوري",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "ibn_al_mundhir.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/ibn_al_mundhir/ibn_al_mundhir.sqlite",
+          "sha256": "be7849bb77cb06c42cc53fcce4412da76677100b11267c5d5fe961aa6011f6f0",
+          "size": 1957888
+        }
+      ]
+    },
+    {
+      "id": "ibn_abi_hatim",
+      "type": "tafsir",
+      "name_ar": "تفسير القرآن العظيم مسندًا عن رسول الله والصحابة والتابعين",
+      "description_ar": "تفسير القرآن العظيم (تفسير ابن أبي حاتم) — أبو محمد عبد الرحمن بن أبي حاتم الرازي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "ibn_abi_hatim.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/ibn_abi_hatim/ibn_abi_hatim.sqlite",
+          "sha256": "611dce0bc21b7c73a0cd88ce27a6219ef8a6252f71843e625fc4ef6032b51e6b",
+          "size": 23293952
+        }
+      ]
+    },
+    {
+      "id": "al_tafsir_al_qayyim",
+      "type": "tafsir",
+      "name_ar": "التفسير القيم",
+      "description_ar": "التفسير القيم من كلام ابن القيم — شمس الدين محمد بن أبي بكر ابن قيم الجوزية",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "al_tafsir_al_qayyim.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/al_tafsir_al_qayyim/al_tafsir_al_qayyim.sqlite",
+          "sha256": "08e15a6ab5651ef3dc5938c61e41b876b2e700de47b2781ee3c110fa2f5ccea8",
+          "size": 7057408
+        }
+      ]
+    },
+    {
+      "id": "mujahid",
+      "type": "tafsir",
+      "name_ar": "تفسير مجاهد",
+      "description_ar": "تفسير مجاهد — أبو الحجاج مجاهد بن جبر التابعي المكي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "mujahid.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/mujahid/mujahid.sqlite",
+          "sha256": "623706a21c2cdba7a90dbd6be07d31b1c4ebb2efe5bfc5f62ae39ae004e853af",
+          "size": 1724416
+        }
+      ]
+    },
+    {
+      "id": "sufyan_al_thawri",
+      "type": "tafsir",
+      "name_ar": "تفسير سفيان الثوري",
+      "description_ar": "تفسير سفيان الثوري — أبو عبد الله سفيان بن سعيد بن مسروق الثوري الكوفي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "sufyan_al_thawri.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/sufyan_al_thawri/sufyan_al_thawri.sqlite",
+          "sha256": "79975eeff3adc05ae0324ab36337e76d222092063743d6c4ea280bc54e81320f",
+          "size": 380928
+        }
+      ]
+    },
+    {
+      "id": "imam_malik",
+      "type": "tafsir",
+      "name_ar": "تفسير الإمام مالك",
+      "description_ar": "تفسير الإمام مالك (مجموع مروياته في التفسير)",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "imam_malik.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/imam_malik/imam_malik.sqlite",
+          "sha256": "90ba10b313ac73d792be50ebe069c2e8c0d29cf657c77f712af11a462f273216",
+          "size": 1605632
+        }
+      ]
+    },
+    {
+      "id": "imam_al_shafii",
+      "type": "tafsir",
+      "name_ar": "تفسير الإمام الشافعي",
+      "description_ar": "تفسير الإمام الشافعي (جمع وتحقيق) — أبو عبد الله محمد بن إدريس الشافعي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "imam_al_shafii.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/imam_al_shafii/imam_al_shafii.sqlite",
+          "sha256": "814cd7d4043ce593e02d33ad14c0514ea6d2f9d2d136729661c50ba50fea25bd",
+          "size": 2686976
+        }
+      ]
+    },
+    {
+      "id": "al_nasai",
+      "type": "tafsir",
+      "name_ar": "تفسير النسائي",
+      "description_ar": "تفسير النسائي (كتاب التفسير من السنن الكبرى) — أبو عبد الرحمن أحمد بن شعيب النسائي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "al_nasai.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/al_nasai/al_nasai.sqlite",
+          "sha256": "6dd42cd5a23a811818ad919a44d69a22e3a41bb9e40e17db07d6e6c0cd99033b",
+          "size": 1961984
+        }
+      ]
+    },
+    {
+      "id": "abd_al_razzaq",
+      "type": "tafsir",
+      "name_ar": "تفسير القرآن",
+      "description_ar": "تفسير القرآن (تفسير عبد الرزاق الصنعاني)",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "abd_al_razzaq.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/abd_al_razzaq/abd_al_razzaq.sqlite",
+          "sha256": "d7d5e2b15d3f7628a48a4420c25917130f2b1c3c9702a2da3bf57559afcb71f9",
+          "size": 2519040
+        }
+      ]
+    },
+    {
+      "id": "al_muyassar",
+      "type": "tafsir",
+      "name_ar": "التفسير الميسر",
+      "description_ar": "التفسير الميسر — مجمع الملك فهد لطباعة المصحف الشريف",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "al_muyassar.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/al_muyassar/al_muyassar.sqlite",
+          "sha256": "4e1e40227723415dd3800f757fafdd6dc5fcbc41d442c5b0419eabb5ec735e92",
+          "size": 2281472
+        }
+      ]
+    },
+    {
+      "id": "aysar_al_tafasir",
+      "type": "tafsir",
+      "name_ar": "أيسر التفاسير لكلام العلي الكبير",
+      "description_ar": "أيسر التفاسير لكلام العلي الكبير — الشيخ أبو بكر جابر الجزائري",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "aysar_al_tafasir.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/aysar_al_tafasir/aysar_al_tafasir.sqlite",
+          "sha256": "577a58a4aefdd1aa070b9da226a52f2af6111f4edaa72d89fed5d4132bdbcc36",
+          "size": 65036288
+        }
+      ]
+    },
+    {
+      "id": "yahya_ibn_sallam",
+      "type": "tafsir",
+      "name_ar": "تفسير يحيى بن سلام",
+      "description_ar": "تفسير يحيى بن سلام — يحيى بن سلام بن أبي ثعلبة التيمي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "yahya_ibn_sallam.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/yahya_ibn_sallam/yahya_ibn_sallam.sqlite",
+          "sha256": "1c8d0f968fe69ebd984f6fad1ac760a9941e40d9f509b596e27a1f43d041d0fd",
+          "size": 4038656
+        }
+      ]
+    },
+    {
+      "id": "muqatil_ibn_sulayman",
+      "type": "tafsir",
+      "name_ar": "تفسير مقاتل بن سليمان",
+      "description_ar": "تفسير مقاتل بن سليمان — أبو الحسن مقاتل بن سليمان البلخي",
+      "version": "2026-08-10",
+      "archive": false,
+      "files": [
+        {
+          "name": "muqatil_ibn_sulayman.sqlite",
+          "download_url": "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main/resources/tafsir/muqatil_ibn_sulayman/muqatil_ibn_sulayman.sqlite",
+          "sha256": "d709446885db53471e11838cb91cb1b3245a8a6ed99b42ab5ca0fff7284c6a7c",
+          "size": 35192832
+        }
+      ]
+    }
+  ]
+}
