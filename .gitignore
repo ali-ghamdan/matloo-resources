@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+.tmp-riwayat-build/
 
 # Temporary build/conversion artifacts
 *.sqlite.tmp

@@ -6,6 +6,7 @@
   "description": "Unified Quranic resource builders and generated SQLite artifacts for Matloo.",
   "scripts": {
     "tafsir:quranpedia": "bun run scripts/quranpediaTafsirBooks.ts",
+    "mushaf:riwayat": "bun run scripts/quranwsRiwayatMushafs.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test"
   },
