@@ -69,28 +69,28 @@ const WORK_ROOT = join(REPO_ROOT, ".tmp-riwayat-build");
 const RIWAYAT_MUSHAFS: readonly RiwayahMushafSpec[] = [
   {
     id: "warsh_madani",
-    name_ar: "مصحف المدينة برواية ورش عن نافع",
+    name_ar: "ورش عن نافع",
     description_ar: "مصحف مجمع الملك فهد لطباعة المصحف الشريف — رواية ورش عن نافع من طريق الأزرق",
     svg_zip_url: `${QURAN_SVG_RELEASE_BASE}/warsh-kfqc-svg.zip`,
     svg_zip_sha256: "bee1286ad1993e7c9feb835c2ab3018454bcb5915c48ec19f6073f70921280f2",
   },
   {
     id: "qalon_madani",
-    name_ar: "مصحف المدينة برواية قالون عن نافع",
+    name_ar: "قالون عن نافع",
     description_ar: "مصحف مجمع الملك فهد لطباعة المصحف الشريف — رواية قالون عن نافع",
     svg_zip_url: `${QURAN_SVG_RELEASE_BASE}/qalon-kfqc-svg.zip`,
     svg_zip_sha256: "4f6b42a9247048addeeca498bf69c789a730dc503fc372324b1114f03e0d7b3b",
   },
   {
     id: "shubah_madani",
-    name_ar: "مصحف المدينة برواية شعبة عن عاصم",
+    name_ar: "شعبة عن عاصم",
     description_ar: "مصحف مجمع الملك فهد لطباعة المصحف الشريف — رواية شعبة عن عاصم",
     svg_zip_url: `${QURAN_SVG_RELEASE_BASE}/shubah-kfqc-svg.zip`,
     svg_zip_sha256: "1b37e01d3b3e605aec3c253ec3122970255ed5c05c3e9f6158811e63378e37ed",
   },
   {
     id: "douri_madani",
-    name_ar: "مصحف المدينة برواية الدوري عن أبي عمرو",
+    name_ar: "الدوري عن أبي عمرو",
     description_ar: "مصحف مجمع الملك فهد لطباعة المصحف الشريف — رواية الدوري عن أبي عمرو",
     svg_zip_url: `${QURAN_SVG_RELEASE_BASE}/douri-kfqc-svg.zip`,
     svg_zip_sha256: "1460746a114a4f797a67ad8aa34e95680b0b025e1c5bad0113a100396764c945",
