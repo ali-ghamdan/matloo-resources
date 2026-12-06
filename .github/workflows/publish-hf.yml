@@ -47,8 +47,9 @@ jobs:
       - name: Install system tools and huggingface_hub
         run: |
           sudo apt-get update
-          sudo apt-get install -y zip unzip python3-pip
-          pip install --no-cache-dir -U huggingface_hub
+          sudo apt-get install -y zip unzip python3-venv
+          python3 -m venv .hf-venv
+          .hf-venv/bin/pip install --no-cache-dir -U huggingface_hub
 
       - name: Cache qvp-convert binary
         id: cache-qvp
@@ -87,7 +88,7 @@ jobs:
             echo "Missing HF_TOKEN repository secret." >&2
             exit 1
           fi
-          python3 - << 'EOF'
+          .hf-venv/bin/python - << 'EOF'
           import os
           from huggingface_hub import HfApi
 
