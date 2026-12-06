@@ -1,0 +1,102 @@
+name: Build and Publish Resources to Hugging Face
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/**"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/publish-hf.yml"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Which resources to build and upload"
+        required: true
+        default: "mushaf"
+        type: choice
+        options:
+          - mushaf
+          - tafsir
+          - all
+
+concurrency:
+  group: publish-hf-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    env:
+      HF_REPO_ID: ali-ghamdan/matloo-resources
+      RESOURCES_BASE_URL: https://huggingface.co/datasets/ali-ghamdan/matloo-resources/resolve/main
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install system tools and huggingface_hub
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip unzip python3-pip
+          pip install --no-cache-dir -U huggingface_hub
+
+      - name: Cache qvp-convert binary
+        id: cache-qvp
+        if: ${{ github.event_name == 'push' || inputs.target == 'mushaf' || inputs.target == 'all' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/qvp-convert
+          key: ${{ runner.os }}-qvp-convert-v1
+
+      - name: Install qvp-convert
+        if: ${{ (github.event_name == 'push' || inputs.target == 'mushaf' || inputs.target == 'all') && steps.cache-qvp.outputs.cache-hit != 'true' }}
+        run: cargo install qvp-convert
+
+      - name: Add Cargo bin to PATH
+        if: ${{ github.event_name == 'push' || inputs.target == 'mushaf' || inputs.target == 'all' }}
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch existing manifest.json from Hugging Face
+        run: |
+          mkdir -p resources
+          curl -fsSL "${RESOURCES_BASE_URL}/resources/manifest.json" -o resources/manifest.json || rm -f resources/manifest.json
+
+      - name: Build riwayat mushafs
+        if: ${{ github.event_name == 'push' || inputs.target == 'mushaf' || inputs.target == 'all' }}
+        run: bun run mushaf:riwayat
+
+      - name: Build Quranpedia tafsir SQLite files
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.target == 'tafsir' || inputs.target == 'all') }}
+        run: bun run tafsir:quranpedia
+
+      - name: Upload resources/ to Hugging Face dataset repo
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "${HF_TOKEN}" ]; then
+            echo "Missing HF_TOKEN repository secret." >&2
+            exit 1
+          fi
+          python3 - << 'EOF'
+          import os
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.upload_folder(
+              folder_path="resources",
+              path_in_repo="resources",
+              repo_id=os.environ["HF_REPO_ID"],
+              repo_type="dataset",
+              commit_message="Update generated resources from GitHub Actions",
+          )
+          EOF

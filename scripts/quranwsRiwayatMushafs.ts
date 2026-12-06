@@ -53,10 +53,10 @@ const QURAN_SVG_RELEASE_BASE = `https://github.com/quran-ws/quran-svg/releases/d
 
 const RESOURCES_BASE_URL = (
   process.env.RESOURCES_BASE_URL ??
-  "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main"
+  "https://huggingface.co/datasets/ali-ghamdan/matloo-resources/resolve/main"
 ).replace(/\/+$/, "");
 
-const RESOURCE_VERSION = process.env.RIWAYAT_VERSION ?? "1.1.1";
+const RESOURCE_VERSION = process.env.RIWAYAT_VERSION ?? "1.1.3";
 const QVP_CONVERT_BIN = process.env.QVP_CONVERT_BIN ?? "qvp-convert";
 const ARCHIVE_MODE = (process.env.MUSHAF_ARCHIVE_MODE ?? "true").toLowerCase() !== "false";
 
@@ -178,13 +178,857 @@ function resolveSvgDir(extractedDir: string): string {
   return extractedDir;
 }
 
-async function convertSvgPagesToQvp(svgDir: string, qvpWorkDir: string): Promise<string[]> {
+interface Pt {
+  x: number;
+  y: number;
+}
+
+interface Affine {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+const AFFINE_IDENTITY: Affine = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+function composeAffine(outer: Affine, inner: Affine): Affine {
+  return {
+    a: outer.a * inner.a + outer.c * inner.b,
+    b: outer.b * inner.a + outer.d * inner.b,
+    c: outer.a * inner.c + outer.c * inner.d,
+    d: outer.b * inner.c + outer.d * inner.d,
+    e: outer.a * inner.e + outer.c * inner.f + outer.e,
+    f: outer.b * inner.e + outer.d * inner.f + outer.f,
+  };
+}
+
+function applyAffine(m: Affine, x: number, y: number): Pt {
+  return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
+}
+
+function parseTransformList(value: string): Affine {
+  let result = AFFINE_IDENTITY;
+  const re = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(value)) !== null) {
+    const cmd = match[1];
+    const nums = (match[2] ?? "").split(/[\s,]+/).filter(Boolean).map(Number);
+    let m: Affine = AFFINE_IDENTITY;
+    if (cmd === "matrix" && nums.length >= 6) {
+      m = { a: nums[0] ?? 1, b: nums[1] ?? 0, c: nums[2] ?? 0, d: nums[3] ?? 1, e: nums[4] ?? 0, f: nums[5] ?? 0 };
+    } else if (cmd === "translate") {
+      m = { a: 1, b: 0, c: 0, d: 1, e: nums[0] ?? 0, f: nums[1] ?? 0 };
+    } else if (cmd === "scale") {
+      m = { a: nums[0] ?? 1, b: 0, c: 0, d: nums[1] ?? nums[0] ?? 1, e: 0, f: 0 };
+    } else if (cmd === "rotate") {
+      const rad = (((nums[0] ?? 0) * Math.PI) / 180);
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const rot: Affine = { a: cos, b: sin, c: -sin, d: cos, e: 0, f: 0 };
+      const cx = nums[1] ?? 0;
+      const cy = nums[2] ?? 0;
+      m = composeAffine(
+        { a: 1, b: 0, c: 0, d: 1, e: cx, f: cy },
+        composeAffine(rot, { a: 1, b: 0, c: 0, d: 1, e: -cx, f: -cy }),
+      );
+    } else if (cmd === "skewX") {
+      m = { a: 1, b: 0, c: Math.tan((((nums[0] ?? 0) * Math.PI) / 180)), d: 1, e: 0, f: 0 };
+    } else if (cmd === "skewY") {
+      m = { a: 1, b: Math.tan((((nums[0] ?? 0) * Math.PI) / 180)), c: 0, d: 1, e: 0, f: 0 };
+    }
+    result = composeAffine(result, m);
+  }
+  return result;
+}
+
+function fmtNum(n: number): string {
+  const r = Math.round(n * 10000) / 10000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+
+interface FlatSubpath {
+  pageSegments: string;
+  viewPoints: Pt[];
+  viewEndpoints: Pt[];
+}
+
+function flattenPathData(d: string, viewTf: Affine, pageTf: Affine): FlatSubpath[] {
+  const tokens = d.match(/[MmLlHhVvCcSsQqTtAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) ?? [];
+  const subs: FlatSubpath[] = [];
+  let segments = "";
+  let viewPoints: Pt[] = [];
+  let viewEndpoints: Pt[] = [];
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let pcx = 0;
+  let pcy = 0;
+  let pqx = 0;
+  let pqy = 0;
+  let prevCubic = false;
+  let prevQuad = false;
+  let cmd = "";
+  let i = 0;
+
+  const num = (): number => {
+    const t = tokens[i];
+    i += 1;
+    const v = t === undefined ? NaN : Number(t);
+    if (Number.isNaN(v)) {
+      throw new Error(`Invalid path data token at ${i - 1}: ${t ?? "<eof>"}`);
+    }
+    return v;
+  };
+  const flush = (): void => {
+    if (segments) {
+      subs.push({ pageSegments: segments, viewPoints, viewEndpoints });
+    }
+    segments = "";
+    viewPoints = [];
+    viewEndpoints = [];
+  };
+  const emit = (letter: string, ptsLocal: Pt[]): void => {
+    const pagePts = ptsLocal.map((p) => applyAffine(pageTf, p.x, p.y));
+    const viewPts = ptsLocal.map((p) => applyAffine(viewTf, p.x, p.y));
+    segments += letter + pagePts.map((p) => `${fmtNum(p.x)} ${fmtNum(p.y)}`).join(" ");
+    viewPoints.push(...viewPts);
+    const last = viewPts[viewPts.length - 1];
+    if (last) {
+      viewEndpoints.push(last);
+    }
+  };
+
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === undefined) {
+      break;
+    }
+    if (/^[A-Za-z]$/.test(tok)) {
+      cmd = tok;
+      i += 1;
+      if (cmd === "Z" || cmd === "z") {
+        if (segments) {
+          segments += "Z";
+        }
+        cx = sx;
+        cy = sy;
+        prevCubic = false;
+        prevQuad = false;
+        cmd = "";
+      }
+      continue;
+    }
+    if (!cmd) {
+      i += 1;
+      continue;
+    }
+    const rel = cmd >= "a" && cmd <= "z";
+    const up = cmd.toUpperCase();
+    if (up === "M") {
+      let x = num();
+      let y = num();
+      if (rel) {
+        x += cx;
+        y += cy;
+      }
+      flush();
+      cx = x;
+      cy = y;
+      sx = x;
+      sy = y;
+      emit("M", [{ x, y }]);
+      cmd = rel ? "l" : "L";
+      prevCubic = false;
+      prevQuad = false;
+    } else if (up === "L") {
+      let x = num();
+      let y = num();
+      if (rel) {
+        x += cx;
+        y += cy;
+      }
+      emit("L", [{ x, y }]);
+      cx = x;
+      cy = y;
+      prevCubic = false;
+      prevQuad = false;
+    } else if (up === "H") {
+      let x = num();
+      if (rel) {
+        x += cx;
+      }
+      emit("L", [{ x, y: cy }]);
+      cx = x;
+      prevCubic = false;
+      prevQuad = false;
+    } else if (up === "V") {
+      let y = num();
+      if (rel) {
+        y += cy;
+      }
+      emit("L", [{ x: cx, y }]);
+      cy = y;
+      prevCubic = false;
+      prevQuad = false;
+    } else if (up === "C") {
+      let x1 = num();
+      let y1 = num();
+      let x2 = num();
+      let y2 = num();
+      let x = num();
+      let y = num();
+      if (rel) {
+        x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy;
+      }
+      emit("C", [{ x: x1, y: y1 }, { x: x2, y: y2 }, { x, y }]);
+      pcx = x2;
+      pcy = y2;
+      prevCubic = true;
+      prevQuad = false;
+      cx = x;
+      cy = y;
+    } else if (up === "S") {
+      let x2 = num();
+      let y2 = num();
+      let x = num();
+      let y = num();
+      if (rel) {
+        x2 += cx; y2 += cy; x += cx; y += cy;
+      }
+      const x1 = prevCubic ? 2 * cx - pcx : cx;
+      const y1 = prevCubic ? 2 * cy - pcy : cy;
+      emit("C", [{ x: x1, y: y1 }, { x: x2, y: y2 }, { x, y }]);
+      pcx = x2;
+      pcy = y2;
+      prevCubic = true;
+      prevQuad = false;
+      cx = x;
+      cy = y;
+    } else if (up === "Q") {
+      let x1 = num();
+      let y1 = num();
+      let x = num();
+      let y = num();
+      if (rel) {
+        x1 += cx; y1 += cy; x += cx; y += cy;
+      }
+      emit("Q", [{ x: x1, y: y1 }, { x, y }]);
+      pqx = x1;
+      pqy = y1;
+      prevQuad = true;
+      prevCubic = false;
+      cx = x;
+      cy = y;
+    } else if (up === "T") {
+      let x = num();
+      let y = num();
+      if (rel) {
+        x += cx;
+        y += cy;
+      }
+      const x1 = prevQuad ? 2 * cx - pqx : cx;
+      const y1 = prevQuad ? 2 * cy - pqy : cy;
+      emit("Q", [{ x: x1, y: y1 }, { x, y }]);
+      pqx = x1;
+      pqy = y1;
+      prevQuad = true;
+      prevCubic = false;
+      cx = x;
+      cy = y;
+    } else if (up === "A") {
+      const rx = num();
+      const ry = num();
+      const rot = num();
+      const large = num();
+      const sweep = num();
+      let x = num();
+      let y = num();
+      if (rel) {
+        x += cx;
+        y += cy;
+      }
+      const pageEnd = applyAffine(pageTf, x, y);
+      const viewEnd = applyAffine(viewTf, x, y);
+      segments += `A${fmtNum(rx)} ${fmtNum(ry)} ${fmtNum(rot)} ${fmtNum(large)} ${fmtNum(sweep)} ${fmtNum(pageEnd.x)} ${fmtNum(pageEnd.y)}`;
+      viewPoints.push(viewEnd);
+      viewEndpoints.push(viewEnd);
+      prevCubic = false;
+      prevQuad = false;
+      cx = x;
+      cy = y;
+    } else {
+      i += 1;
+    }
+  }
+  flush();
+  return subs;
+}
+
+function getAttr(attrs: string, name: string): string | undefined {
+  const m = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs);
+  return m?.[1];
+}
+
+interface BBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function bboxOfPoints(points: Pt[]): BBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (!Number.isFinite(minX)) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function bboxDist(x: number, y: number, b: BBox): number {
+  const dx = x < b.minX ? b.minX - x : x > b.maxX ? x - b.maxX : 0;
+  const dy = y < b.minY ? b.minY - y : y > b.maxY ? y - b.maxY : 0;
+  return Math.hypot(dx, dy);
+}
+
+function pointInRings(x: number, y: number, rings: Pt[][]): boolean {
+  let inside = false;
+  for (const ring of rings) {
+    for (let i = 0; i < ring.length; i += 1) {
+      const p1 = ring[i];
+      const p2 = ring[(i + 1) % ring.length];
+      if (!p1 || !p2 || p1.y === p2.y) {
+        continue;
+      }
+      if ((p1.y > y) !== (p2.y > y)) {
+        const xInt = p1.x + ((y - p1.y) / (p2.y - p1.y)) * (p2.x - p1.x);
+        if (x < xInt) {
+          inside = !inside;
+        }
+      }
+    }
+  }
+  return inside;
+}
+
+interface AyahPolygon {
+  surah: number;
+  ayah: number;
+  rings: Pt[][];
+  bbox: BBox;
+  order: number;
+}
+
+interface ExtractedMark {
+  xml: string;
+  center: Pt | null;
+}
+
+interface SvgParts {
+  viewBox: [number, number, number, number];
+  nsDecls: string;
+  polygons: AyahPolygon[];
+  contentPaths: { d: string; tf: Affine }[];
+  marks: ExtractedMark[];
+  marksOuterTransform: string;
+  marksOuterTf: Affine;
+}
+
+function extractSvgParts(svg: string): SvgParts {
+  const vbMatch = /viewBox="([^"]+)"/.exec(svg);
+  const vbNums = (vbMatch?.[1] ?? "").split(/[\s,]+/).filter(Boolean).map(Number);
+  if (vbNums.length !== 4 || vbNums.some((n) => Number.isNaN(n))) {
+    throw new Error("Missing or invalid viewBox in source SVG");
+  }
+  const viewBox: [number, number, number, number] = [vbNums[0] ?? 0, vbNums[1] ?? 0, vbNums[2] ?? 0, vbNums[3] ?? 0];
+  const rootTagMatch = /<svg\b((?:[^>"']|"[^"]*")*)>/.exec(svg);
+  const nsDecls = [...(rootTagMatch?.[1] ?? "").matchAll(/xmlns:[A-Za-z_][\w.-]*="[^"]*"/g)]
+    .map((m) => m[0])
+    .join(" ");
+
+  const polygons: AyahPolygon[] = [];
+  const contentPaths: { d: string; tf: Affine }[] = [];
+  const rawMarks: { xml: string; tf: Affine }[] = [];
+  let marksOuterTransform = "";
+  let marksOuterTf: Affine = AFFINE_IDENTITY;
+  let foundMarkers = false;
+
+  interface StackEntry {
+    tag: string;
+    tf: Affine;
+    transformRaw: string;
+    id?: string;
+  }
+  const stack: StackEntry[] = [];
+  let markStart = -1;
+  let markDepth = 0;
+  let markOuterTf: Affine = AFFINE_IDENTITY;
+
+  const tagRe = /<(\/?)([A-Za-z][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(svg)) !== null) {
+    const closing = m[1] === "/";
+    const tag = (m[2] ?? "").split(":").pop() ?? "";
+    const attrs = m[3] ?? "";
+    if (closing) {
+      if (tag === "g" && markStart >= 0) {
+        markDepth -= 1;
+        if (markDepth === 0) {
+          rawMarks.push({ xml: svg.slice(markStart, tagRe.lastIndex), tf: markOuterTf });
+          markStart = -1;
+        }
+      }
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i]?.tag === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const selfClosing = /\/\s*$/.test(attrs);
+    const parentTf = stack.length > 0 ? (stack[stack.length - 1]?.tf ?? AFFINE_IDENTITY) : AFFINE_IDENTITY;
+    const tfRaw = getAttr(attrs, "transform") ?? "";
+    const tf = tfRaw ? composeAffine(parentTf, parseTransformList(tfRaw)) : parentTf;
+    const id = getAttr(attrs, "id");
+
+    if (!foundMarkers && id === "ayah_markers") {
+      foundMarkers = true;
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        const entry = stack[i];
+        if (entry?.transformRaw) {
+          marksOuterTransform = entry.transformRaw;
+          marksOuterTf = entry.tf;
+          break;
+        }
+      }
+    }
+
+    if (tag === "path") {
+      const cls = getAttr(attrs, "class") ?? "";
+      const d = getAttr(attrs, "d");
+      if (cls === "ayahPolygon") {
+        const surah = Number(getAttr(attrs, "surah"));
+        const ayah = Number(getAttr(attrs, "ayah"));
+        if (d && Number.isFinite(surah) && Number.isFinite(ayah)) {
+          const rings = flattenPathData(d, tf, tf).map((s) => s.viewEndpoints);
+          polygons.push({
+            surah,
+            ayah,
+            rings,
+            bbox: bboxOfPoints(rings.flat()),
+            order: polygons.length,
+          });
+        }
+      } else if (d && stack.some((s) => s.id === "content")) {
+        contentPaths.push({ d, tf });
+      }
+    }
+
+    if (tag === "g" && !selfClosing) {
+      if ((getAttr(attrs, "class") ?? "") === "ayah-mark" && markStart < 0) {
+        markStart = m.index;
+        markDepth = 1;
+        markOuterTf = parentTf;
+      } else if (markStart >= 0) {
+        markDepth += 1;
+      }
+      stack.push({ tag, tf, transformRaw: tfRaw, id });
+    }
+  }
+
+  const marks: ExtractedMark[] = rawMarks.map((mark) => {
+    const tm = /transform="[^"]*?translate\(\s*(-?[\d.]+)[\s,]+(-?[\d.]+)\s*\)/.exec(mark.xml);
+    const center = tm ? applyAffine(mark.tf, Number(tm[1]), Number(tm[2])) : null;
+    return { xml: mark.xml, center };
+  });
+
+  return { viewBox, nsDecls, polygons, contentPaths, marks, marksOuterTransform, marksOuterTf };
+}
+
+function shoelaceArea(points: Pt[]): number {
+  let sum = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i];
+    const q = points[(i + 1) % points.length];
+    if (!p || !q) {
+      continue;
+    }
+    sum += p.x * q.y - q.x * p.y;
+  }
+  return Math.abs(sum) / 2;
+}
+
+export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
+  const parts = extractSvgParts(svgContent);
+  const [vx, vy, vw, vh] = parts.viewBox;
+  const pageShift: Affine = { a: 1, b: 0, c: 0, d: 1, e: -vx, f: -vy };
+
+  interface SubInfo {
+    flat: FlatSubpath;
+    bbox: BBox;
+    cx: number;
+    cy: number;
+    area: number;
+    link: number;
+    surah: number;
+    ayah: number;
+    decoration: boolean;
+    line: number;
+  }
+  const subs: SubInfo[] = [];
+  for (const cp of parts.contentPaths) {
+    const pageTf = composeAffine(pageShift, cp.tf);
+    for (const sp of flattenPathData(cp.d, cp.tf, pageTf)) {
+      const bbox = bboxOfPoints(sp.viewPoints);
+      subs.push({
+        flat: sp,
+        bbox,
+        cx: (bbox.minX + bbox.maxX) / 2,
+        cy: (bbox.minY + bbox.maxY) / 2,
+        area: shoelaceArea(sp.viewEndpoints),
+        link: -1,
+        surah: 0,
+        ayah: 0,
+        decoration: true,
+        line: -1,
+      });
+    }
+  }
+
+  // Hole linking: inner contours inherit assignment from smallest containing outer.
+  for (let i = 0; i < subs.length; i += 1) {
+    const inner = subs[i];
+    if (!inner) {
+      continue;
+    }
+    let best = -1;
+    let bestArea = Infinity;
+    for (let j = 0; j < subs.length; j += 1) {
+      if (j === i) {
+        continue;
+      }
+      const outer = subs[j];
+      if (!outer || outer.area <= inner.area || outer.area >= bestArea) {
+        continue;
+      }
+      const b = outer.bbox;
+      const s = inner.bbox;
+      if (
+        s.minX >= b.minX - 0.5 && s.maxX <= b.maxX + 0.5 &&
+        s.minY >= b.minY - 0.5 && s.maxY <= b.maxY + 0.5 &&
+        pointInRings(inner.cx, inner.cy, [outer.flat.viewEndpoints])
+      ) {
+        best = j;
+        bestArea = outer.area;
+      }
+    }
+    inner.link = best;
+  }
+
+  // Assign outer subpaths by polygon containment, then nearest bbox within 14 units.
+  const assignOuter = (sub: SubInfo): void => {
+    for (const poly of parts.polygons) {
+      if (pointInRings(sub.cx, sub.cy, poly.rings)) {
+        sub.surah = poly.surah;
+        sub.ayah = poly.ayah;
+        sub.decoration = false;
+        return;
+      }
+    }
+    let nearest: AyahPolygon | null = null;
+    let nearestDist = Infinity;
+    for (const poly of parts.polygons) {
+      const dist = bboxDist(sub.cx, sub.cy, poly.bbox);
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearest = poly;
+      }
+    }
+    if (nearest && nearestDist <= 14) {
+      sub.surah = nearest.surah;
+      sub.ayah = nearest.ayah;
+      sub.decoration = false;
+    }
+  };
+  const resolveAssign = (idx: number, seen: Set<number>): void => {
+    const sub = subs[idx];
+    if (!sub || seen.has(idx)) {
+      return;
+    }
+    seen.add(idx);
+    assignOuter(sub);
+    if (sub.decoration && sub.link >= 0) {
+      resolveAssign(sub.link, seen);
+      const outer = subs[sub.link];
+      if (outer && !outer.decoration) {
+        sub.surah = outer.surah;
+        sub.ayah = outer.ayah;
+        sub.decoration = false;
+      }
+    }
+  };
+  for (let i = 0; i < subs.length; i += 1) {
+    resolveAssign(i, new Set());
+  }
+
+  const polyOrderByKey = new Map<string, number>();
+  for (const poly of parts.polygons) {
+    const key = `${poly.surah}:${poly.ayah}`;
+    if (!polyOrderByKey.has(key)) {
+      polyOrderByKey.set(key, poly.order);
+    }
+  }
+
+  // Line assignment: polygon vertex-y bands define text lines; fallback to cy clustering.
+  const ayahSubs = subs.filter((s) => !s.decoration);
+  const boundarySet = new Set<number>();
+  for (const poly of parts.polygons) {
+    for (const ring of poly.rings) {
+      for (const p of ring) {
+        boundarySet.add(Math.round(p.y * 1000) / 1000);
+      }
+    }
+  }
+  const boundaries = [...boundarySet].sort((a, b) => a - b);
+  if (boundaries.length >= 2) {
+    const bandOf = (cy: number): number => {
+      if (cy < (boundaries[0] ?? 0)) {
+        return 0;
+      }
+      for (let idx = 0; idx < boundaries.length - 1; idx += 1) {
+        const lo = boundaries[idx] ?? 0;
+        const hi = boundaries[idx + 1] ?? lo;
+        if (cy >= lo && (cy < hi || idx === boundaries.length - 2)) {
+          return idx;
+        }
+      }
+      return boundaries.length - 2;
+    };
+    const presentBands = [...new Set(ayahSubs.map((s) => bandOf(s.cy)))].sort((a, b) => a - b);
+    const lineByBand = new Map<number, number>();
+    presentBands.forEach((band, idx) => lineByBand.set(band, idx + 1));
+    for (const s of ayahSubs) {
+      s.line = lineByBand.get(bandOf(s.cy)) ?? 1;
+    }
+  } else {
+    const nonTiny = ayahSubs.filter((s) => s.bbox.maxX - s.bbox.minX >= 3 || s.bbox.maxY - s.bbox.minY >= 3);
+    const lineCenters: number[] = [];
+    if (nonTiny.length > 0) {
+      const sorted = [...nonTiny].sort((a, b) => a.cy - b.cy);
+      let group: SubInfo[] = [];
+      let meanY = 0;
+      const pushGroup = (): void => {
+        if (group.length > 0) {
+          lineCenters.push(group.reduce((acc, s) => acc + s.cy, 0) / group.length);
+        }
+        group = [];
+      };
+      for (const s of sorted) {
+        if (group.length === 0) {
+          group = [s];
+          meanY = s.cy;
+          continue;
+        }
+        if (s.cy - meanY > 16) {
+          pushGroup();
+          group = [s];
+          meanY = s.cy;
+        } else {
+          group.push(s);
+          meanY = group.reduce((acc, x) => acc + x.cy, 0) / group.length;
+        }
+      }
+      pushGroup();
+    } else if (ayahSubs.length > 0) {
+      lineCenters.push(ayahSubs.reduce((acc, s) => acc + s.cy, 0) / ayahSubs.length);
+    }
+    for (const s of ayahSubs) {
+      let bestLine = 0;
+      let bestDist = Infinity;
+      lineCenters.forEach((center, idx) => {
+        const dist = Math.abs(s.cy - center);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestLine = idx;
+        }
+      });
+      s.line = bestLine + 1;
+    }
+  }
+
+  // Greedy mark assignment: nearest unused polygon bbox from mark center.
+  const usedPolys = new Set<number>();
+  const markKeyByIndex: (string | null)[] = parts.marks.map(() => null);
+  parts.marks.forEach((mark, markIdx) => {
+    if (!mark.center) {
+      return;
+    }
+    let best: AyahPolygon | null = null;
+    let bestDist = Infinity;
+    for (const poly of parts.polygons) {
+      if (usedPolys.has(poly.order)) {
+        continue;
+      }
+      const dist = bboxDist(mark.center.x, mark.center.y, poly.bbox);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = poly;
+      }
+    }
+    if (best) {
+      usedPolys.add(best.order);
+      markKeyByIndex[markIdx] = `${best.surah}:${best.ayah}`;
+    }
+  });
+  const markIdByKey = new Map<string, string>();
+  markKeyByIndex.forEach((key, idx) => {
+    if (key) {
+      markIdByKey.set(key, `mark-${key.replace(":", "-")}`);
+    }
+  });
+
+  const out: string[] = [];
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg"${parts.nsDecls ? ` ${parts.nsDecls}` : ""} version="1.1" viewBox="0 0 ${fmtNum(vw ?? 0)} ${fmtNum(vh ?? 0)}" data-page="${pageNo}">`);
+
+  // Decorations: non-ayah subpaths (surah headers / Bismillah ornaments).
+  const decoSubs = subs.filter((s) => s.decoration);
+  const fallback = ayahSubs.length === 0 && subs.length > 0;
+  if (decoSubs.length > 0 && !fallback) {
+    const dAll = decoSubs.map((s) => s.flat.pageSegments).join("");
+    out.push(`<g class="surah-name"><path data-kind="ornament" fill-rule="evenodd" d="${dAll}"/></g>`);
+  }
+
+  // Ayah marks, preserving source groups under page shift + source outer transform.
+  if (parts.marks.length > 0) {
+    const innerMarks = parts.marks.map((mark, idx) => {
+      const key = markKeyByIndex[idx];
+      if (!key) {
+        return mark.xml;
+      }
+      const id = markIdByKey.get(key);
+      return mark.xml.replace(/<g\b/, `<g id="${id}" data-ayah-key="${key}"`);
+    }).join("");
+    const shifted = parts.marksOuterTransform
+      ? `<g transform="translate(${fmtNum(-(vx ?? 0))} ${fmtNum(-(vy ?? 0))})"><g transform="${parts.marksOuterTransform}">${innerMarks}</g></g>`
+      : `<g transform="translate(${fmtNum(-(vx ?? 0))} ${fmtNum(-(vy ?? 0))})">${innerMarks}</g>`;
+    out.push(shifted);
+  }
+
+  if (fallback) {
+    const dAll = subs.map((s) => s.flat.pageSegments).join("");
+    out.push(`<g class="line" data-line="1"><g class="ayah-fragment" data-ayah-key="0:0" data-fragment="1" data-ayah-fragments="1"><g class="word" data-word-key="0:0:1"><path data-kind="body" fill-rule="evenodd" d="${dAll}"/></g></g></g>`);
+  } else {
+    interface FragGroup {
+      line: number;
+      surah: number;
+      ayah: number;
+      subs: SubInfo[];
+      order: number;
+    }
+    const groups = new Map<string, FragGroup>();
+    for (const s of ayahSubs) {
+      const key = `${s.line}|${s.surah}:${s.ayah}`;
+      let g = groups.get(key);
+      if (!g) {
+        g = {
+          line: s.line,
+          surah: s.surah,
+          ayah: s.ayah,
+          subs: [],
+          order: polyOrderByKey.get(`${s.surah}:${s.ayah}`) ?? Number.MAX_SAFE_INTEGER,
+        };
+        groups.set(key, g);
+      }
+      g.subs.push(s);
+    }
+    const fragList = [...groups.values()].sort((a, b) =>
+      a.line - b.line || a.order - b.order || a.surah - b.surah || a.ayah - b.ayah);
+    const fragTotalByAyah = new Map<string, number>();
+    for (const g of fragList) {
+      const k = `${g.surah}:${g.ayah}`;
+      fragTotalByAyah.set(k, (fragTotalByAyah.get(k) ?? 0) + 1);
+    }
+    const fragIndexByAyah = new Map<string, number>();
+    const maxLineByAyah = new Map<string, number>();
+    for (const g of fragList) {
+      const k = `${g.surah}:${g.ayah}`;
+      maxLineByAyah.set(k, Math.max(maxLineByAyah.get(k) ?? 0, g.line));
+    }
+    const linesPresent = [...new Set(fragList.map((g) => g.line))].sort((a, b) => a - b);
+    for (const lineNo of linesPresent) {
+      out.push(`<g class="line" data-line="${lineNo}">`);
+      for (const g of fragList.filter((f) => f.line === lineNo)) {
+        const k = `${g.surah}:${g.ayah}`;
+        const fragIdx = (fragIndexByAyah.get(k) ?? 0) + 1;
+        fragIndexByAyah.set(k, fragIdx);
+        const total = fragTotalByAyah.get(k) ?? 1;
+        const markAttr = g.line === maxLineByAyah.get(k) && markIdByKey.has(k)
+          ? ` data-ayah-mark="${markIdByKey.get(k)}"`
+          : "";
+        const dAll = g.subs.map((s) => s.flat.pageSegments).join("");
+        out.push(`<g class="ayah-fragment" data-ayah-key="${k}" data-fragment="${fragIdx}" data-ayah-fragments="${total}"${markAttr}><g class="word" data-word-key="${g.surah}:${g.ayah}:1"><path data-kind="body" fill-rule="evenodd" d="${dAll}"/></g></g>`);
+      }
+      out.push(`</g>`);
+    }
+  }
+
+  out.push(`</svg>`);
+  return out.join("");
+}
+
+async function assertQvpInfo(qvpPath: string): Promise<string> {
+  const proc = Bun.spawn([QVP_CONVERT_BIN, "info", qvpPath], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [outText, errText, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  const trimmed = outText.trim();
+  if (exitCode !== 0) {
+    throw new Error(
+      `qvp-convert info failed (${exitCode}) for ${qvpPath}: ${errText.trim()} ${trimmed}`.trim(),
+    );
+  }
+  const m = /lines=(\d+)\s+ayahs=(\d+)\s+words=(\d+)/.exec(trimmed);
+  if (!m || Number(m[1]) < 1 || Number(m[2]) < 1 || Number(m[3]) < 1) {
+    throw new Error(`qvp-convert info validation failed for ${qvpPath}: ${trimmed}`);
+  }
+  return trimmed;
+}
+
+async function convertSvgPagesToQvp(svgDir: string, preprocessedDir: string, qvpWorkDir: string): Promise<string[]> {
   const svgFiles = readdirSync(svgDir)
     .filter((name) => /^\d{3}\.svg$/.test(name))
     .sort();
 
   if (svgFiles.length === 0) {
     throw new Error(`No NNN.svg page files found in ${svgDir}`);
+  }
+
+  mkdirSync(preprocessedDir, { recursive: true });
+  for (const name of svgFiles) {
+    const pageNo = Number.parseInt(name.slice(0, 3), 10);
+    writeFileSync(
+      join(preprocessedDir, name),
+      preprocessQuranSvg(readFileSync(join(svgDir, name), "utf-8"), pageNo),
+      "utf-8",
+    );
   }
 
   const concurrency = Math.max(1, cpus().length);
@@ -202,13 +1046,19 @@ async function convertSvgPagesToQvp(svgDir: string, qvpWorkDir: string): Promise
       await runCommandAsync([
         QVP_CONVERT_BIN,
         "svg2qvp",
-        join(svgDir, svgName),
+        join(preprocessedDir, svgName),
         join(qvpWorkDir, qvpName),
       ]);
     }
   });
 
   await Promise.all(workers);
+  for (const sample of ["001.qvp", "103.qvp", "604.qvp"]) {
+    const samplePath = join(qvpWorkDir, sample);
+    if (existsSync(samplePath)) {
+      await assertQvpInfo(samplePath);
+    }
+  }
   return svgFiles.map((name) => name.replace(/\.svg$/, ".qvp"));
 }
 
@@ -229,8 +1079,8 @@ async function buildRiwayahMushaf(
   runCommand(["unzip", "-q", "-o", svgZipPath, "-d", extractDir]);
 
   const svgDir = resolveSvgDir(extractDir);
-  console.log(`[riwayah] Converting 604 page SVGs to .qvp via ${QVP_CONVERT_BIN} svg2qvp...`);
-  const qvpFiles = await convertSvgPagesToQvp(svgDir, qvpWorkDir);
+  console.log(`[riwayah] Preprocessing and converting page SVGs to .qvp via ${QVP_CONVERT_BIN} svg2qvp...`);
+  const qvpFiles = await convertSvgPagesToQvp(svgDir, join(specWorkDir, "preprocessed"), qvpWorkDir);
 
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
@@ -333,6 +1183,30 @@ async function main(): Promise<void> {
   console.log(`[manifest] Updated ${MANIFEST_PATH} (${builtEntries.length} mushaf entries)`);
 }
 
+async function runSingleSvgMode(args: string[]): Promise<void> {
+  assertPrerequisites();
+  const inSvg = args[0];
+  const outQvp = args[1];
+  if (!inSvg || !outQvp) {
+    throw new Error("Usage: --single-svg <in.svg> <out.qvp> [pageNo]");
+  }
+  const derived = /(\d{3})\.svg$/.exec(inSvg)?.[1];
+  const pageNo = args[2] !== undefined ? Number(args[2]) : derived !== undefined ? Number(derived) : 0;
+  if (!Number.isFinite(pageNo)) {
+    throw new Error(`Invalid page number: ${args[2] ?? derived ?? "<none>"}`);
+  }
+  const preprocessed = preprocessQuranSvg(readFileSync(inSvg, "utf-8"), pageNo);
+  const outSvg = outQvp.endsWith(".qvp") ? `${outQvp.slice(0, -4)}.preprocessed.svg` : `${outQvp}.preprocessed.svg`;
+  writeFileSync(outSvg, preprocessed, "utf-8");
+  runCommand([QVP_CONVERT_BIN, "svg2qvp", outSvg, outQvp]);
+  console.log(await assertQvpInfo(outQvp));
+}
+
 if (import.meta.main) {
-  await main();
+  const singleIdx = process.argv.indexOf("--single-svg");
+  if (singleIdx >= 0) {
+    await runSingleSvgMode(process.argv.slice(singleIdx + 1));
+  } else {
+    await main();
+  }
 }

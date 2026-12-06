@@ -1,14 +1,13 @@
 # matloo-resources
 
-Unified resource builder scripts, generated SQLite artifacts, and `resources/manifest.json` for [Matloo](https://github.com/ali-ghamdan/matloo).
+Unified resource builder scripts for [Matloo](https://github.com/ali-ghamdan/matloo). Generated artifacts and `resources/manifest.json` are published to the [Hugging Face dataset repository](https://huggingface.co/datasets/ali-ghamdan/matloo-resources) via GitHub Actions.
 
 ## Project Structure
 
 - `scripts/quranpediaTafsirBooks.ts` — Downloads allowed Quranpedia tafsir dumps (`.json.gz`), decompresses them, builds SQLite databases, and rewrites `resources/manifest.json`.
 - `scripts/quranwsRiwayatMushafs.ts` — Downloads `quran-ws/quran-svg` riwayat archives, converts pages to `.qvp` via `qvp-convert`, packages `resources/mushaf/<id>/`, and updates `resources/manifest.json`.
-- `resources/tafsir/<book_slug>/<book_slug>.sqlite` — Generated SQLite database per tafsir book.
-- `resources/mushaf/<mushaf_id>/<mushaf_id>.zip` — Packaged `.qvp` pages (`001.qvp`–`604.qvp`) per riwayah.
-- `resources/manifest.json` — Matloo resource manager manifest (`version: 1`, `resources[]` with SHA-256 checksums, sizes, and download URLs).
+- `.github/workflows/publish-hf.yml` — Builds generated resources in CI and uploads `resources/` to `ali-ghamdan/matloo-resources` on Hugging Face.
+- `resources/` *(gitignored, hosted on Hugging Face)* — Generated `tafsir/`, `mushaf/`, and `manifest.json`.
 
 ## Prerequisites
 
@@ -30,7 +29,7 @@ bun run tafsir:quranpedia
 Override the download URL base if needed:
 
 ```bash
-RESOURCES_BASE_URL="https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main" bun run tafsir:quranpedia
+RESOURCES_BASE_URL="https://huggingface.co/datasets/ali-ghamdan/matloo-resources/resolve/main" bun run tafsir:quranpedia
 ```
 
 Edit `allowed_books` in `scripts/quranpediaTafsirBooks.ts` to add or remove tafsir books from [Quranpedia Dumps](https://quranpedia.net/dumps).

@@ -99,7 +99,7 @@ interface ResourcesManifest {
 const QURANPEDIA_DUMPS_BASE = "https://quranpedia.net/dumps";
 const RESOURCES_BASE_URL = (
   process.env.RESOURCES_BASE_URL ??
-  "https://raw.githubusercontent.com/ali-ghamdan/matloo-resources/main"
+  "https://huggingface.co/datasets/ali-ghamdan/matloo-resources/resolve/main"
 ).replace(/\/+$/, "");
 const RESOURCES_ROOT = join(process.cwd(), "resources");
 const OUTPUT_ROOT = join(RESOURCES_ROOT, "tafsir");
