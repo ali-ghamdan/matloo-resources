@@ -77,7 +77,7 @@ jobs:
         run: bun run mushaf:riwayat
 
       - name: Build Quranpedia tafsir SQLite files
-        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.target == 'tafsir' || inputs.target == 'all') }}
+        if: ${{ github.event_name == 'push' || inputs.target == 'tafsir' || inputs.target == 'all' }}
         run: bun run tafsir:quranpedia
 
       - name: Upload resources/ to Hugging Face dataset repo
