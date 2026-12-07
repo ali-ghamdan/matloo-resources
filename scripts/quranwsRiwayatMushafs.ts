@@ -56,7 +56,7 @@ const RESOURCES_BASE_URL = (
   "https://huggingface.co/datasets/ali-ghamdan/matloo-resources/resolve/main"
 ).replace(/\/+$/, "");
 
-const RESOURCE_VERSION = process.env.RIWAYAT_VERSION ?? "1.1.3";
+const RESOURCE_VERSION = process.env.RIWAYAT_VERSION ?? "1.1.4";
 const QVP_CONVERT_BIN = process.env.QVP_CONVERT_BIN ?? "qvp-convert";
 const ARCHIVE_MODE = (process.env.MUSHAF_ARCHIVE_MODE ?? "true").toLowerCase() !== "false";
 
@@ -738,7 +738,13 @@ export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
     inner.link = best;
   }
 
-  // Assign outer subpaths by polygon containment, then nearest bbox within 14 units.
+  // Precompute per-ring bounding boxes for accurate line-level matching.
+  const polyRingBoxes = parts.polygons.map((poly) =>
+    poly.rings.map((ring) => bboxOfPoints(ring)),
+  );
+
+  // Assign outer subpaths by polygon containment, then tight per-ring proximity
+  // (prevents stealing diacritics from Surah headers or Basmalah rows).
   const assignOuter = (sub: SubInfo): void => {
     for (const poly of parts.polygons) {
       if (pointInRings(sub.cx, sub.cy, poly.rings)) {
@@ -750,14 +756,23 @@ export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
     }
     let nearest: AyahPolygon | null = null;
     let nearestDist = Infinity;
-    for (const poly of parts.polygons) {
-      const dist = bboxDist(sub.cx, sub.cy, poly.bbox);
-      if (dist < nearestDist) {
-        nearestDist = dist;
-        nearest = poly;
+    for (let pIdx = 0; pIdx < parts.polygons.length; pIdx += 1) {
+      const poly = parts.polygons[pIdx]!;
+      const rBoxes = polyRingBoxes[pIdx]!;
+      for (const rb of rBoxes) {
+        const dy = sub.cy < rb.minY ? rb.minY - sub.cy : sub.cy > rb.maxY ? sub.cy - rb.maxY : 0;
+        const dx = sub.cx < rb.minX ? rb.minX - sub.cx : sub.cx > rb.maxX ? sub.cx - rb.maxX : 0;
+        if (dy > 4 || dx > 6) {
+          continue;
+        }
+        const dist = Math.hypot(dx, dy);
+        if (dist < nearestDist) {
+          nearestDist = dist;
+          nearest = poly;
+        }
       }
     }
-    if (nearest && nearestDist <= 14) {
+    if (nearest) {
       sub.surah = nearest.surah;
       sub.ayah = nearest.ayah;
       sub.decoration = false;
@@ -869,20 +884,56 @@ export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
     }
   }
 
-  // Greedy mark assignment: nearest unused polygon bbox from mark center.
+  // Match each ayah-mark to the last ring (end line) of its ayah polygon.
   const usedPolys = new Set<number>();
   const markKeyByIndex: (string | null)[] = parts.marks.map(() => null);
+
+  // Pass 1: exact containment inside the ayah's last ring.
   parts.marks.forEach((mark, markIdx) => {
     if (!mark.center) {
       return;
     }
     let best: AyahPolygon | null = null;
-    let bestDist = Infinity;
-    for (const poly of parts.polygons) {
+    let bestCenterDist = Infinity;
+    for (let pIdx = 0; pIdx < parts.polygons.length; pIdx += 1) {
+      const poly = parts.polygons[pIdx]!;
       if (usedPolys.has(poly.order)) {
         continue;
       }
-      const dist = bboxDist(mark.center.x, mark.center.y, poly.bbox);
+      const lastRing = poly.rings[poly.rings.length - 1];
+      if (!lastRing || !pointInRings(mark.center.x, mark.center.y, [lastRing])) {
+        continue;
+      }
+      const rb = polyRingBoxes[pIdx]![poly.rings.length - 1]!;
+      const cd = Math.hypot(
+        mark.center.x - (rb.minX + rb.maxX) / 2,
+        mark.center.y - (rb.minY + rb.maxY) / 2,
+      );
+      if (cd < bestCenterDist) {
+        bestCenterDist = cd;
+        best = poly;
+      }
+    }
+    if (best) {
+      usedPolys.add(best.order);
+      markKeyByIndex[markIdx] = `${best.surah}:${best.ayah}`;
+    }
+  });
+
+  // Pass 2: nearest unused last-ring bbox for any remaining edge marks.
+  parts.marks.forEach((mark, markIdx) => {
+    if (!mark.center || markKeyByIndex[markIdx] !== null) {
+      return;
+    }
+    let best: AyahPolygon | null = null;
+    let bestDist = Infinity;
+    for (let pIdx = 0; pIdx < parts.polygons.length; pIdx += 1) {
+      const poly = parts.polygons[pIdx]!;
+      if (usedPolys.has(poly.order)) {
+        continue;
+      }
+      const lastBox = polyRingBoxes[pIdx]![poly.rings.length - 1] ?? poly.bbox;
+      const dist = bboxDist(mark.center.x, mark.center.y, lastBox);
       if (dist < bestDist) {
         bestDist = dist;
         best = poly;
@@ -907,8 +958,73 @@ export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
   const decoSubs = subs.filter((s) => s.decoration);
   const fallback = ayahSubs.length === 0 && subs.length > 0;
   if (decoSubs.length > 0 && !fallback) {
-    const dAll = decoSubs.map((s) => s.flat.pageSegments).join("");
-    out.push(`<g class="surah-name"><path data-kind="ornament" fill-rule="evenodd" d="${dAll}"/></g>`);
+    interface HeaderSlot {
+      surah: number;
+      topY: number;
+      bottomY: number;
+    }
+    const headerSlots: HeaderSlot[] = [];
+    for (let i = 0; i < parts.polygons.length; i += 1) {
+      const poly = parts.polygons[i]!;
+      if (poly.ayah !== 1) {
+        continue;
+      }
+      const firstRingBox = polyRingBoxes[i]?.[0] ?? poly.bbox;
+      const prevPoly = i > 0 ? parts.polygons[i - 1] : undefined;
+      const topY = prevPoly ? prevPoly.bbox.maxY - 2 : vy - 20;
+      headerSlots.push({
+        surah: poly.surah,
+        topY,
+        bottomY: firstRingBox.minY + 2,
+      });
+    }
+
+    const assignedDeco = new Set<SubInfo>();
+    for (const slot of headerSlots) {
+      const slotSubs = decoSubs.filter(
+        (s) => !assignedDeco.has(s) && s.cy >= slot.topY && s.cy <= slot.bottomY,
+      );
+      if (slotSubs.length === 0) {
+        continue;
+      }
+      for (const s of slotSubs) {
+        assignedDeco.add(s);
+      }
+      if (slot.surah === 1 || slot.surah === 9) {
+        const d = slotSubs.map((s) => s.flat.pageSegments).join("");
+        out.push(`<g class="surah-name" data-sid="${slot.surah}"><path data-kind="header-ink" fill-rule="evenodd" d="${d}"/></g>`);
+      } else {
+        // Split header band vs basmalah band at the largest vertical gap above S:1.
+        const sortedByY = [...slotSubs].sort((a, b) => a.cy - b.cy);
+        let splitY = slot.bottomY - 36;
+        let bestGap = 0;
+        for (let k = 1; k < sortedByY.length; k += 1) {
+          const prev = sortedByY[k - 1]!;
+          const curr = sortedByY[k]!;
+          const gap = curr.bbox.minY - prev.bbox.maxY;
+          if (gap > bestGap && curr.cy > slot.bottomY - 52) {
+            bestGap = gap;
+            splitY = (prev.bbox.maxY + curr.bbox.minY) / 2;
+          }
+        }
+        const nameSubs = slotSubs.filter((s) => s.cy <= splitY);
+        const basmalahSubs = slotSubs.filter((s) => s.cy > splitY);
+        if (nameSubs.length > 0) {
+          const dName = nameSubs.map((s) => s.flat.pageSegments).join("");
+          out.push(`<g class="surah-name" data-sid="${slot.surah}"><path data-kind="header-ink" fill-rule="evenodd" d="${dName}"/></g>`);
+        }
+        if (basmalahSubs.length > 0) {
+          const dBasm = basmalahSubs.map((s) => s.flat.pageSegments).join("");
+          out.push(`<g class="basmalah" data-sid="${slot.surah}"><path data-kind="body" fill-rule="evenodd" d="${dBasm}"/></g>`);
+        }
+      }
+    }
+
+    const remainingDeco = decoSubs.filter((s) => !assignedDeco.has(s));
+    if (remainingDeco.length > 0) {
+      const dRest = remainingDeco.map((s) => s.flat.pageSegments).join("");
+      out.push(`<g class="surah-name"><path data-kind="ornament" fill-rule="evenodd" d="${dRest}"/></g>`);
+    }
   }
 
   // Ayah marks, preserving source groups under page shift + source outer transform.
