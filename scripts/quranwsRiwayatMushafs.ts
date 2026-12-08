@@ -13,6 +13,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { Mushaf } from "@quran.ws/text";
+import {
+  buildPageWordsJson,
+  segmentFragmentSubpathsIntoWords,
+  wordsByAyahFromMushaf,
+  type PageWordEntry,
+  type PageWordFragment,
+} from "./riwayatWordSegmentation";
 
 interface RiwayahMushafSpec {
   /** Matloo resource ID (ASCII alphanumeric, `_`, `-`, `.` only). */
@@ -59,6 +67,19 @@ const RESOURCES_BASE_URL = (
 const RESOURCE_VERSION = process.env.RIWAYAT_VERSION ?? "1.1.4";
 const QVP_CONVERT_BIN = process.env.QVP_CONVERT_BIN ?? "qvp-convert";
 const ARCHIVE_MODE = (process.env.MUSHAF_ARCHIVE_MODE ?? "true").toLowerCase() !== "false";
+const INCLUDE_WORDS_SIDECARS = (process.env.INCLUDE_WORDS_SIDECARS ?? "false").toLowerCase() === "true";
+
+/**
+ * quran-text edition keys for the riwayat built here. The npm package only
+ * bundles Hafs, so the riwayah JSON files are read from QURAN_TEXT_DATA_DIR
+ * when it is set; otherwise pages keep one synthetic word per ayah fragment.
+ */
+const QURAN_TEXT_EDITION_BY_MUSHAF: Readonly<Record<string, string>> = {
+  warsh_madani: "warsh",
+  qalon_madani: "qalun",
+  shubah_madani: "shubah",
+  douri_madani: "duri",
+};
 
 const REPO_ROOT = join(import.meta.dir, "..");
 const RESOURCES_ROOT = join(REPO_ROOT, "resources");
@@ -671,7 +692,59 @@ function shoelaceArea(points: Pt[]): number {
   return Math.abs(sum) / 2;
 }
 
-export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
+export interface PreprocessQuranSvgOptions {
+  readonly wordsByAyah?: ReadonlyMap<string, readonly PageWordEntry[]>;
+}
+
+interface PreprocessedPage {
+  svg: string;
+  pageWordFragments: PageWordFragment[];
+}
+
+/**
+ * Split `wordCount` words across fragments proportionally to their subpath
+ * counts. Every fragment gets at least one word when there are enough words.
+ */
+function allocateWordCounts(subCounts: readonly number[], wordCount: number): number[] {
+  const n = subCounts.length;
+  const counts = new Array<number>(n).fill(0);
+  if (n === 0 || wordCount <= 0) {
+    return counts;
+  }
+  if (wordCount < n) {
+    for (let i = 0; i < wordCount; i += 1) {
+      counts[i] = 1;
+    }
+    return counts;
+  }
+  counts.fill(1);
+  const remaining = wordCount - n;
+  if (remaining === 0) {
+    return counts;
+  }
+  const total = subCounts.reduce((sum, count) => sum + count, 0);
+  const shares = subCounts.map((count) => (total > 0 ? (count / total) * remaining : remaining / n));
+  const floors = shares.map((share) => Math.floor(share));
+  let used = 0;
+  floors.forEach((floor, index) => {
+    counts[index] = (counts[index] ?? 0) + floor;
+    used += floor;
+  });
+  const order = shares
+    .map((share, index) => ({ fraction: share - Math.floor(share), index }))
+    .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+  for (let i = 0; i < remaining - used; i += 1) {
+    const index = order[i % n]!.index;
+    counts[index] = (counts[index] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function preprocessQuranSvgPage(
+  svgContent: string,
+  pageNo: number,
+  options?: PreprocessQuranSvgOptions,
+): PreprocessedPage {
   const parts = extractSvgParts(svgContent);
   const [vx, vy, vw, vh] = parts.viewBox;
   const pageShift: Affine = { a: 1, b: 0, c: 0, d: 1, e: -vx, f: -vy };
@@ -952,6 +1025,7 @@ export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
   });
 
   const out: string[] = [];
+  const pageWordFragments: PageWordFragment[] = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg"${parts.nsDecls ? ` ${parts.nsDecls}` : ""} version="1.1" viewBox="0 0 ${fmtNum(vw ?? 0)} ${fmtNum(vh ?? 0)}" data-page="${pageNo}">`);
 
   // Decorations: non-ayah subpaths (surah headers / Bismillah ornaments).
@@ -1084,6 +1158,38 @@ export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
       maxLineByAyah.set(k, Math.max(maxLineByAyah.get(k) ?? 0, g.line));
     }
     const linesPresent = [...new Set(fragList.map((g) => g.line))].sort((a, b) => a - b);
+
+    interface FragmentWordPlan {
+      readonly words: readonly PageWordEntry[];
+      readonly start: number;
+    }
+    const fragmentWordPlans = new Map<FragGroup, FragmentWordPlan>();
+    if (options?.wordsByAyah) {
+      const fragsByAyah = new Map<string, FragGroup[]>();
+      for (const g of fragList) {
+        const k = `${g.surah}:${g.ayah}`;
+        let list = fragsByAyah.get(k);
+        if (!list) {
+          list = [];
+          fragsByAyah.set(k, list);
+        }
+        list.push(g);
+      }
+      for (const [k, frags] of fragsByAyah) {
+        const words = options.wordsByAyah.get(k);
+        if (!words || words.length === 0) {
+          continue;
+        }
+        const counts = allocateWordCounts(frags.map((f) => f.subs.length), words.length);
+        let start = 0;
+        frags.forEach((f, index) => {
+          const count = counts[index] ?? 0;
+          fragmentWordPlans.set(f, { words: words.slice(start, start + count), start });
+          start += count;
+        });
+      }
+    }
+
     for (const lineNo of linesPresent) {
       out.push(`<g class="line" data-line="${lineNo}">`);
       for (const g of fragList.filter((f) => f.line === lineNo)) {
@@ -1094,18 +1200,59 @@ export function preprocessQuranSvg(svgContent: string, pageNo: number): string {
         const markAttr = g.line === maxLineByAyah.get(k) && markIdByKey.has(k)
           ? ` data-ayah-mark="${markIdByKey.get(k)}"`
           : "";
-        const dAll = g.subs.map((s) => s.flat.pageSegments).join("");
-        out.push(`<g class="ayah-fragment" data-ayah-key="${k}" data-fragment="${fragIdx}" data-ayah-fragments="${total}"${markAttr}><g class="word" data-word-key="${g.surah}:${g.ayah}:1"><path data-kind="body" fill-rule="evenodd" d="${dAll}"/></g></g>`);
+        const plan = fragmentWordPlans.get(g);
+        let wordGroups: string;
+        if (plan && plan.words.length > 0) {
+          const buckets = segmentFragmentSubpathsIntoWords(g.subs, plan.words.length);
+          wordGroups = buckets.map((bucket, index) => {
+            const wordIndex = plan.start + index + 1;
+            const entry = plan.words[index] ?? plan.words[plan.words.length - 1]!;
+            pageWordFragments.push({
+              key: `${k}:${wordIndex}`,
+              rasm_uthmani: entry.rasm_uthmani,
+              rasm_imlai: entry.rasm_imlai,
+              qpc: entry.qpc,
+              rasm: entry.rasm,
+              search: entry.search,
+            });
+            const dWord = bucket.map((s) => s.flat.pageSegments).join("");
+            return `<g class="word" data-word-key="${k}:${wordIndex}"><path data-kind="body" fill-rule="evenodd" d="${dWord}"/></g>`;
+          }).join("");
+        } else {
+          const dAll = g.subs.map((s) => s.flat.pageSegments).join("");
+          wordGroups = `<g class="word" data-word-key="${g.surah}:${g.ayah}:1"><path data-kind="body" fill-rule="evenodd" d="${dAll}"/></g>`;
+        }
+        out.push(`<g class="ayah-fragment" data-ayah-key="${k}" data-fragment="${fragIdx}" data-ayah-fragments="${total}"${markAttr}>${wordGroups}</g>`);
       }
       out.push(`</g>`);
     }
   }
 
   out.push(`</svg>`);
-  return out.join("");
+  return { svg: out.join(""), pageWordFragments };
 }
 
-async function assertQvpInfo(qvpPath: string): Promise<string> {
+export function preprocessQuranSvg(
+  svgContent: string,
+  pageNo: number,
+  options?: PreprocessQuranSvgOptions,
+): string {
+  return preprocessQuranSvgPage(svgContent, pageNo, options).svg;
+}
+
+export function preprocessQuranSvgWithWords(
+  svgContent: string,
+  pageNo: number,
+  wordsByAyah: ReadonlyMap<string, readonly PageWordEntry[]>,
+): { svg: string; wordsJson: Record<string, PageWordEntry> } {
+  const { svg, pageWordFragments } = preprocessQuranSvgPage(svgContent, pageNo, { wordsByAyah });
+  return { svg, wordsJson: buildPageWordsJson(pageWordFragments) };
+}
+
+async function assertQvpInfo(
+  qvpPath: string,
+  options?: { requireMoreWordsThanAyahs?: boolean },
+): Promise<string> {
   const proc = Bun.spawn([QVP_CONVERT_BIN, "info", qvpPath], {
     stdout: "pipe",
     stderr: "pipe",
@@ -1125,10 +1272,20 @@ async function assertQvpInfo(qvpPath: string): Promise<string> {
   if (!m || Number(m[1]) < 1 || Number(m[2]) < 1 || Number(m[3]) < 1) {
     throw new Error(`qvp-convert info validation failed for ${qvpPath}: ${trimmed}`);
   }
+  if (options?.requireMoreWordsThanAyahs && Number(m[3]) <= Number(m[2])) {
+    throw new Error(
+      `qvp-convert info validation failed for ${qvpPath}: expected words > ayahs, got ${trimmed}`,
+    );
+  }
   return trimmed;
 }
 
-async function convertSvgPagesToQvp(svgDir: string, preprocessedDir: string, qvpWorkDir: string): Promise<string[]> {
+async function convertSvgPagesToQvp(
+  svgDir: string,
+  preprocessedDir: string,
+  qvpWorkDir: string,
+  wordsByAyah?: ReadonlyMap<string, readonly PageWordEntry[]>,
+): Promise<string[]> {
   const svgFiles = readdirSync(svgDir)
     .filter((name) => /^\d{3}\.svg$/.test(name))
     .sort();
@@ -1138,13 +1295,20 @@ async function convertSvgPagesToQvp(svgDir: string, preprocessedDir: string, qvp
   }
 
   mkdirSync(preprocessedDir, { recursive: true });
+  const wordsDir = join(qvpWorkDir, "words");
+  if (wordsByAyah) {
+    mkdirSync(wordsDir, { recursive: true });
+  }
   for (const name of svgFiles) {
     const pageNo = Number.parseInt(name.slice(0, 3), 10);
-    writeFileSync(
-      join(preprocessedDir, name),
-      preprocessQuranSvg(readFileSync(join(svgDir, name), "utf-8"), pageNo),
-      "utf-8",
-    );
+    const svgContent = readFileSync(join(svgDir, name), "utf-8");
+    if (wordsByAyah) {
+      const { svg, wordsJson } = preprocessQuranSvgWithWords(svgContent, pageNo, wordsByAyah);
+      writeFileSync(join(preprocessedDir, name), svg, "utf-8");
+      writeFileSync(join(wordsDir, `${String(pageNo).padStart(3, "0")}.words.json`), JSON.stringify(wordsJson), "utf-8");
+    } else {
+      writeFileSync(join(preprocessedDir, name), preprocessQuranSvg(svgContent, pageNo), "utf-8");
+    }
   }
 
   const concurrency = Math.max(1, cpus().length);
@@ -1172,7 +1336,10 @@ async function convertSvgPagesToQvp(svgDir: string, preprocessedDir: string, qvp
   for (const sample of ["001.qvp", "103.qvp", "604.qvp"]) {
     const samplePath = join(qvpWorkDir, sample);
     if (existsSync(samplePath)) {
-      await assertQvpInfo(samplePath);
+      await assertQvpInfo(samplePath, {
+        requireMoreWordsThanAyahs:
+          wordsByAyah !== undefined && (sample === "103.qvp" || sample === "604.qvp"),
+      });
     }
   }
   return svgFiles.map((name) => name.replace(/\.svg$/, ".qvp"));
@@ -1181,6 +1348,7 @@ async function convertSvgPagesToQvp(svgDir: string, preprocessedDir: string, qvp
 async function buildRiwayahMushaf(
   spec: RiwayahMushafSpec,
   svgZipPath: string,
+  wordsByAyah?: ReadonlyMap<string, readonly PageWordEntry[]>,
 ): Promise<ManifestResource> {
   const specWorkDir = join(WORK_ROOT, spec.id);
   const extractDir = join(specWorkDir, "extracted");
@@ -1196,7 +1364,7 @@ async function buildRiwayahMushaf(
 
   const svgDir = resolveSvgDir(extractDir);
   console.log(`[riwayah] Preprocessing and converting page SVGs to .qvp via ${QVP_CONVERT_BIN} svg2qvp...`);
-  const qvpFiles = await convertSvgPagesToQvp(svgDir, join(specWorkDir, "preprocessed"), qvpWorkDir);
+  const qvpFiles = await convertSvgPagesToQvp(svgDir, join(specWorkDir, "preprocessed"), qvpWorkDir, wordsByAyah);
 
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
@@ -1222,8 +1390,17 @@ async function buildRiwayahMushaf(
   if (ARCHIVE_MODE) {
     const archiveName = `${spec.id}.zip`;
     const archivePath = join(targetDir, archiveName);
-    console.log(`[riwayah] Packing ${qvpFiles.length} .qvp pages into ${archiveName}...`);
-    runCommand(["zip", "-q", "-9", archivePath, ...qvpFiles], qvpWorkDir);
+    const wordsDir = join(qvpWorkDir, "words");
+    const wordsFiles = INCLUDE_WORDS_SIDECARS && wordsByAyah && existsSync(wordsDir)
+      ? readdirSync(wordsDir)
+        .filter((name) => name.endsWith(".words.json"))
+        .sort()
+        .map((name) => join("words", name))
+      : [];
+    console.log(
+      `[riwayah] Packing ${qvpFiles.length} .qvp pages${wordsFiles.length > 0 ? ` and ${wordsFiles.length} word sidecars` : ""} into ${archiveName}...`,
+    );
+    runCommand(["zip", "-q", "-9", archivePath, ...qvpFiles, ...wordsFiles], qvpWorkDir);
 
     const archiveSha256 = computeFileSha256(archivePath);
     const archiveSize = statSync(archivePath).size;
@@ -1277,6 +1454,21 @@ function rewriteResourcesManifest(mushafEntries: ManifestResource[]): void {
   renameSync(tempManifestPath, MANIFEST_PATH);
 }
 
+async function loadWordsByAyah(mushafId: string): Promise<Map<string, PageWordEntry[]> | undefined> {
+  const dataDir = process.env.QURAN_TEXT_DATA_DIR;
+  const edition = QURAN_TEXT_EDITION_BY_MUSHAF[mushafId];
+  if (!dataDir || !edition) {
+    return undefined;
+  }
+  const path = join(dataDir, `${edition}.json`);
+  if (!existsSync(path)) {
+    console.warn(`[riwayah] No quran-text data at ${path}; keeping single-word ayah fragments for ${mushafId}.`);
+    return undefined;
+  }
+  const mushaf = await Mushaf.load(path);
+  return wordsByAyahFromMushaf(mushaf);
+}
+
 async function main(): Promise<void> {
   assertPrerequisites();
   mkdirSync(OUTPUT_ROOT, { recursive: true });
@@ -1289,7 +1481,7 @@ async function main(): Promise<void> {
     console.log(`[riwayah] Downloading ${spec.id} from ${spec.svg_zip_url}...`);
     await downloadFile(spec.svg_zip_url, zipPath, spec.svg_zip_sha256);
 
-    const entry = await buildRiwayahMushaf(spec, zipPath);
+    const entry = await buildRiwayahMushaf(spec, zipPath, await loadWordsByAyah(spec.id));
     builtEntries.push(entry);
     console.log(`[riwayah] Built ${spec.id} (${entry.files.length} pages)`);
   }

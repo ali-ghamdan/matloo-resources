@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { preprocessQuranSvg } from "./quranwsRiwayatMushafs";
+import { preprocessQuranSvg, preprocessQuranSvgWithWords } from "./quranwsRiwayatMushafs";
 
 test("preprocessQuranSvg does not assign header diacritics within 14 units to adjacent ayah", () => {
   // Ayah 78:40 occupies y=180..249; a Surah header diacritic sits at y=258 (dy=9 > 4).
@@ -64,3 +64,36 @@ test("preprocessQuranSvg emits per-surah surah-name and basmalah groups", () => 
   expect(out).toContain(`<g class="surah-name" data-sid="79"><path data-kind="header-ink"`);
   expect(out).toContain(`<g class="basmalah" data-sid="79"><path data-kind="body"`);
 });
+
+test("preprocessQuranSvgWithWords emits one word group per segmented word and a matching sidecar", () => {
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 345 550">`,
+    `<path class="ayahPolygon" surah="1" ayah="1" d="M 10 180 L 330 180 L 330 249 L 10 249 Z"/>`,
+    `<g id="ayah_markers"></g>`,
+    `<g id="content">`,
+    `<path d="M 100 200 L 140 200 L 140 220 L 100 220 Z"/>`,
+    `<path d="M 200 200 L 240 200 L 240 220 L 200 220 Z"/>`,
+    `</g>`,
+    `</svg>`,
+  ].join("");
+
+  const { svg: out, wordsJson } = preprocessQuranSvgWithWords(
+    svg,
+    1,
+    new Map([
+      ["1:1", [
+        { rasm_uthmani: "بِسْمِ", rasm_imlai: "بسم", qpc: "بِسْمِ", rasm: "بسم", search: "بسم", w: 1 },
+        { rasm_uthmani: "ٱللَّهِ", rasm_imlai: "الله", qpc: "ٱللَّهِ", rasm: "ٱلله", search: "الله", w: 2 },
+      ]],
+    ]),
+  );
+
+  expect(out).toContain(`data-word-key="1:1:1"`);
+  expect(out).toContain(`data-word-key="1:1:2"`);
+  expect(out).toMatch(/data-word-key="1:1:1"><path[^>]*d="M200 200/);
+  expect(out).toMatch(/data-word-key="1:1:2"><path[^>]*d="M100 200/);
+  expect(Object.keys(wordsJson)).toEqual(["1:1:1", "1:1:2"]);
+  expect(wordsJson["1:1:1"]?.w).toBe(1);
+  expect(wordsJson["1:1:2"]?.w).toBe(2);
+});
+
