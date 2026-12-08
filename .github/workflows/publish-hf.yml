@@ -51,6 +51,13 @@ jobs:
           python3 -m venv .hf-venv
           .hf-venv/bin/pip install --no-cache-dir -U huggingface_hub
 
+      - name: Cache quran-text editions
+        if: ${{ github.event_name == 'push' || inputs.target == 'mushaf' || inputs.target == 'all' }}
+        uses: actions/cache@v4
+        with:
+          path: .tmp-riwayat-build/quran-text/data/mushaf
+          key: quran-text-c3b19838f0c46adc09be0b6a2c7db337052993a5-v1
+
       - name: Cache qvp-convert binary
         id: cache-qvp
         if: ${{ github.event_name == 'push' || inputs.target == 'mushaf' || inputs.target == 'all' }}

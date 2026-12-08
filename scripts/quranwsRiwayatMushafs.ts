@@ -14,9 +14,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { Mushaf } from "@quran.ws/text";
+import { buildLettersSvg, buildWordsIndexJson } from "./riwayatLetterLayer";
 import {
   buildPageWordsJson,
   segmentFragmentSubpathsIntoWords,
+  splitAyahWords,
   wordsByAyahFromMushaf,
   type PageWordEntry,
   type PageWordFragment,
@@ -29,6 +31,8 @@ interface RiwayahMushafSpec {
   description_ar: string;
   svg_zip_url: string;
   svg_zip_sha256: string;
+  /** quran-text edition key (file under QURAN_TEXT_FILES). */
+  text_key: string;
 }
 
 interface ManifestFile {
@@ -64,21 +68,24 @@ const RESOURCES_BASE_URL = (
   "https://huggingface.co/datasets/ali-ghamdan/matloo-resources/resolve/main"
 ).replace(/\/+$/, "");
 
-const RESOURCE_VERSION = process.env.RIWAYAT_VERSION ?? "1.1.4";
+const RESOURCE_VERSION = process.env.RIWAYAT_VERSION ?? "1.2.0";
 const QVP_CONVERT_BIN = process.env.QVP_CONVERT_BIN ?? "qvp-convert";
 const ARCHIVE_MODE = (process.env.MUSHAF_ARCHIVE_MODE ?? "true").toLowerCase() !== "false";
 const INCLUDE_WORDS_SIDECARS = (process.env.INCLUDE_WORDS_SIDECARS ?? "false").toLowerCase() === "true";
 
 /**
- * quran-text edition keys for the riwayat built here. The npm package only
- * bundles Hafs, so the riwayah JSON files are read from QURAN_TEXT_DATA_DIR
- * when it is set; otherwise pages keep one synthetic word per ayah fragment.
+ * quran-text editions for the riwayat built here, each with the SHA-256 of its
+ * file at QURAN_TEXT_COMMIT in quran-ws/quran-text. The npm package only
+ * bundles Hafs, so the editions are fetched (and cached in WORK_ROOT) from
+ * raw.githubusercontent.com unless QURAN_TEXT_DATA_DIR points at a folder
+ * that already holds them.
  */
-const QURAN_TEXT_EDITION_BY_MUSHAF: Readonly<Record<string, string>> = {
-  warsh_madani: "warsh",
-  qalon_madani: "qalun",
-  shubah_madani: "shubah",
-  douri_madani: "duri",
+const QURAN_TEXT_COMMIT = "c3b19838f0c46adc09be0b6a2c7db337052993a5";
+const QURAN_TEXT_FILES: Readonly<Record<string, string>> = {
+  warsh: "4304dfe9b74b618067ac11c19bc78fd2520c975a1e920d1c9611a5055f2bccd7",
+  qalun: "e80d4523823332777bb7562127a5e526384c2d1d1623d5fb54153cd1184f48f1",
+  shubah: "f5fc82afaf1e478f4df6d2f2f94a9a00ef9927a525bb765491700b590ddac460",
+  duri: "4b70645b22d8ef275eacde7587370400fce8312f4ff54074f2d5b58311e9afcb",
 };
 
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -90,6 +97,7 @@ const WORK_ROOT = join(REPO_ROOT, ".tmp-riwayat-build");
 const RIWAYAT_MUSHAFS: readonly RiwayahMushafSpec[] = [
   {
     id: "warsh_madani",
+    text_key: "warsh",
     name_ar: "ورش عن نافع",
     description_ar: "مصحف مجمع الملك فهد لطباعة المصحف الشريف — رواية ورش عن نافع من طريق الأزرق",
     svg_zip_url: `${QURAN_SVG_RELEASE_BASE}/warsh-kfqc-svg.zip`,
@@ -97,6 +105,7 @@ const RIWAYAT_MUSHAFS: readonly RiwayahMushafSpec[] = [
   },
   {
     id: "qalon_madani",
+    text_key: "qalun",
     name_ar: "قالون عن نافع",
     description_ar: "مصحف مجمع الملك فهد لطباعة المصحف الشريف — رواية قالون عن نافع",
     svg_zip_url: `${QURAN_SVG_RELEASE_BASE}/qalon-kfqc-svg.zip`,
@@ -104,6 +113,7 @@ const RIWAYAT_MUSHAFS: readonly RiwayahMushafSpec[] = [
   },
   {
     id: "shubah_madani",
+    text_key: "shubah",
     name_ar: "شعبة عن عاصم",
     description_ar: "مصحف مجمع الملك فهد لطباعة المصحف الشريف — رواية شعبة عن عاصم",
     svg_zip_url: `${QURAN_SVG_RELEASE_BASE}/shubah-kfqc-svg.zip`,
@@ -111,6 +121,7 @@ const RIWAYAT_MUSHAFS: readonly RiwayahMushafSpec[] = [
   },
   {
     id: "douri_madani",
+    text_key: "duri",
     name_ar: "الدوري عن أبي عمرو",
     description_ar: "مصحف مجمع الملك فهد لطباعة المصحف الشريف — رواية الدوري عن أبي عمرو",
     svg_zip_url: `${QURAN_SVG_RELEASE_BASE}/douri-kfqc-svg.zip`,
@@ -1296,8 +1307,13 @@ async function convertSvgPagesToQvp(
 
   mkdirSync(preprocessedDir, { recursive: true });
   const wordsDir = join(qvpWorkDir, "words");
+  const lettersDir = join(qvpWorkDir, "letters");
+  const lettersWorkDir = join(qvpWorkDir, "letters-work");
+  const indexWorkDir = join(qvpWorkDir, "letter-index");
   if (wordsByAyah) {
     mkdirSync(wordsDir, { recursive: true });
+    mkdirSync(lettersDir, { recursive: true });
+    mkdirSync(lettersWorkDir, { recursive: true });
   }
   for (const name of svgFiles) {
     const pageNo = Number.parseInt(name.slice(0, 3), 10);
@@ -1306,9 +1322,14 @@ async function convertSvgPagesToQvp(
       const { svg, wordsJson } = preprocessQuranSvgWithWords(svgContent, pageNo, wordsByAyah);
       writeFileSync(join(preprocessedDir, name), svg, "utf-8");
       writeFileSync(join(wordsDir, `${String(pageNo).padStart(3, "0")}.words.json`), JSON.stringify(wordsJson), "utf-8");
+      writeFileSync(join(lettersWorkDir, name), svg, "utf-8");
     } else {
       writeFileSync(join(preprocessedDir, name), preprocessQuranSvg(svgContent, pageNo), "utf-8");
     }
+  }
+  if (wordsByAyah) {
+    await buildLetterLayerFiles(wordsDir, lettersWorkDir, preprocessedDir, lettersDir, indexWorkDir);
+    rmSync(lettersWorkDir, { recursive: true, force: true });
   }
 
   const concurrency = Math.max(1, cpus().length);
@@ -1370,37 +1391,54 @@ async function buildRiwayahMushaf(
   mkdirSync(targetDir, { recursive: true });
 
   const manifestFiles: ManifestFile[] = [];
-  for (const fileName of qvpFiles) {
-    const srcPath = join(qvpWorkDir, fileName);
+  const sidecarDirNames: readonly string[] = wordsByAyah
+    ? ["words", "letters"]
+    : INCLUDE_WORDS_SIDECARS
+      ? ["words"]
+      : [];
+  const sidecarFiles: string[] = [];
+  for (const dirName of sidecarDirNames) {
+    const dir = join(qvpWorkDir, dirName);
+    if (!existsSync(dir)) {
+      continue;
+    }
+    for (const name of readdirSync(dir).sort()) {
+      if (name.endsWith(".words.json") || name.endsWith(".qvl")) {
+        sidecarFiles.push(join(dirName, name));
+      }
+    }
+  }
+
+  const pushManifestFile = (relativePath: string, moveToTarget: boolean, srcPath: string): void => {
     const sha256 = computeFileSha256(srcPath);
     const size = statSync(srcPath).size;
-
-    if (!ARCHIVE_MODE) {
-      renameSync(srcPath, join(targetDir, fileName));
+    if (moveToTarget) {
+      const dest = join(targetDir, relativePath);
+      mkdirSync(join(dest, ".."), { recursive: true });
+      renameSync(srcPath, dest);
     }
-
     manifestFiles.push({
-      name: fileName,
-      download_url: `${RESOURCES_BASE_URL}/resources/mushaf/${spec.id}/${fileName}`,
+      name: relativePath,
+      download_url: `${RESOURCES_BASE_URL}/resources/mushaf/${spec.id}/${relativePath}`,
       sha256,
       size,
     });
+  };
+
+  for (const fileName of qvpFiles) {
+    pushManifestFile(fileName, !ARCHIVE_MODE, join(qvpWorkDir, fileName));
+  }
+  for (const relativePath of sidecarFiles) {
+    pushManifestFile(relativePath, !ARCHIVE_MODE, join(qvpWorkDir, relativePath));
   }
 
   if (ARCHIVE_MODE) {
     const archiveName = `${spec.id}.zip`;
     const archivePath = join(targetDir, archiveName);
-    const wordsDir = join(qvpWorkDir, "words");
-    const wordsFiles = INCLUDE_WORDS_SIDECARS && wordsByAyah && existsSync(wordsDir)
-      ? readdirSync(wordsDir)
-        .filter((name) => name.endsWith(".words.json"))
-        .sort()
-        .map((name) => join("words", name))
-      : [];
     console.log(
-      `[riwayah] Packing ${qvpFiles.length} .qvp pages${wordsFiles.length > 0 ? ` and ${wordsFiles.length} word sidecars` : ""} into ${archiveName}...`,
+      `[riwayah] Packing ${qvpFiles.length} .qvp pages and ${sidecarFiles.length} sidecars into ${archiveName}...`,
     );
-    runCommand(["zip", "-q", "-9", archivePath, ...qvpFiles, ...wordsFiles], qvpWorkDir);
+    runCommand(["zip", "-q", "-9", archivePath, ...qvpFiles, ...sidecarFiles], qvpWorkDir);
 
     const archiveSha256 = computeFileSha256(archivePath);
     const archiveSize = statSync(archivePath).size;
@@ -1454,25 +1492,75 @@ function rewriteResourcesManifest(mushafEntries: ManifestResource[]): void {
   renameSync(tempManifestPath, MANIFEST_PATH);
 }
 
-async function loadWordsByAyah(mushafId: string): Promise<Map<string, PageWordEntry[]> | undefined> {
-  const dataDir = process.env.QURAN_TEXT_DATA_DIR;
-  const edition = QURAN_TEXT_EDITION_BY_MUSHAF[mushafId];
-  if (!dataDir || !edition) {
-    return undefined;
+async function buildLetterLayerFiles(
+  wordsDir: string,
+  lettersWorkDir: string,
+  wordsSvgDir: string,
+  lettersDir: string,
+  indexWorkDir: string,
+): Promise<void> {
+  mkdirSync(lettersDir, { recursive: true });
+  mkdirSync(wordsDir, { recursive: true });
+  mkdirSync(lettersWorkDir, { recursive: true });
+  const wordsIndexDir = join(indexWorkDir, "words");
+  const lettersIndexDir = join(indexWorkDir, "letters");
+  mkdirSync(wordsIndexDir, { recursive: true });
+  mkdirSync(lettersIndexDir, { recursive: true });
+
+  const qpcByWordKey = (wordsJson: Record<string, PageWordEntry>) =>
+    new Map(Object.entries(wordsJson).map(([key, entry]) => [key, entry.qpc]));
+
+  for (const name of readdirSync(lettersWorkDir).filter((entry) => entry.endsWith(".svg")).sort()) {
+    const stem = name.slice(0, -".svg".length);
+    const wordsJson = JSON.parse(readFileSync(join(wordsDir, `${stem}.words.json`), "utf-8")) as Record<string, PageWordEntry>;
+    const indexJson = buildWordsIndexJson(wordsJson);
+    writeFileSync(join(wordsIndexDir, `${stem}.json`), indexJson, "utf-8");
+    writeFileSync(join(lettersIndexDir, `${stem}.json`), indexJson, "utf-8");
+    writeFileSync(
+      join(lettersWorkDir, name),
+      buildLettersSvg(readFileSync(join(lettersWorkDir, name), "utf-8"), qpcByWordKey(wordsJson)),
+      "utf-8",
+    );
   }
-  const path = join(dataDir, `${edition}.json`);
+  runCommand([QVP_CONVERT_BIN, "letters", lettersWorkDir, wordsSvgDir, lettersDir, wordsIndexDir, lettersIndexDir]);
+}
+
+async function ensureQuranTextData(dir: string): Promise<void> {
+  mkdirSync(dir, { recursive: true });
+  for (const [edition, sha256] of Object.entries(QURAN_TEXT_FILES)) {
+    const url = `https://raw.githubusercontent.com/quran-ws/quran-text/${QURAN_TEXT_COMMIT}/data/mushaf/${edition}.json`;
+    await downloadFile(url, join(dir, `${edition}.json`), sha256);
+  }
+}
+
+async function loadWordsByAyah(spec: RiwayahMushafSpec, dataDir: string): Promise<Map<string, PageWordEntry[]>> {
+  const path = join(dataDir, `${spec.text_key}.json`);
   if (!existsSync(path)) {
-    console.warn(`[riwayah] No quran-text data at ${path}; keeping single-word ayah fragments for ${mushafId}.`);
-    return undefined;
+    throw new Error(
+      `Missing quran-text data for ${spec.id} at ${path}. Set QURAN_TEXT_DATA_DIR or let the build fetch it.`,
+    );
   }
   const mushaf = await Mushaf.load(path);
-  return wordsByAyahFromMushaf(mushaf);
+  const byAyah = wordsByAyahFromMushaf(mushaf);
+  if (spec.text_key === "duri") {
+    splitAyahWords(byAyah, "67:30", 3, "67:31");
+  }
+  if (byAyah.size === 0) {
+    throw new Error(`Empty quran-text word table for ${spec.id} (${path}).`);
+  }
+  return byAyah;
 }
 
 async function main(): Promise<void> {
   assertPrerequisites();
   mkdirSync(OUTPUT_ROOT, { recursive: true });
   mkdirSync(WORK_ROOT, { recursive: true });
+
+  const quranTextDataDir = process.env.QURAN_TEXT_DATA_DIR ?? join(WORK_ROOT, "quran-text", "data", "mushaf");
+  if (!process.env.QURAN_TEXT_DATA_DIR) {
+    console.log(`[riwayah] Fetching quran-text editions into ${quranTextDataDir}...`);
+    await ensureQuranTextData(quranTextDataDir);
+  }
 
   const builtEntries: ManifestResource[] = [];
 
@@ -1481,7 +1569,7 @@ async function main(): Promise<void> {
     console.log(`[riwayah] Downloading ${spec.id} from ${spec.svg_zip_url}...`);
     await downloadFile(spec.svg_zip_url, zipPath, spec.svg_zip_sha256);
 
-    const entry = await buildRiwayahMushaf(spec, zipPath, await loadWordsByAyah(spec.id));
+    const entry = await buildRiwayahMushaf(spec, zipPath, await loadWordsByAyah(spec, quranTextDataDir));
     builtEntries.push(entry);
     console.log(`[riwayah] Built ${spec.id} (${entry.files.length} pages)`);
   }

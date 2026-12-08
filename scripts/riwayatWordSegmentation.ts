@@ -44,6 +44,12 @@ export interface GlyphCluster<T extends SegmentableSubpath = SegmentableSubpath>
 /** A base glyph spans at least this much horizontally or vertically. */
 const BASE_GLYPH_MIN_SPAN = 2.2;
 
+/** True when a subpath is a base glyph rather than a diacritic/mark. */
+export function isBaseGlyph(sub: SegmentableSubpath): boolean {
+  return sub.bbox.maxX - sub.bbox.minX >= BASE_GLYPH_MIN_SPAN
+    || sub.bbox.maxY - sub.bbox.minY >= BASE_GLYPH_MIN_SPAN;
+}
+
 function bboxDist(x: number, y: number, b: GlyphBBox): number {
   const dx = x < b.minX ? b.minX - x : x > b.maxX ? x - b.maxX : 0;
   const dy = y < b.minY ? b.minY - y : y > b.maxY ? y - b.maxY : 0;
@@ -82,13 +88,13 @@ function makeCluster<T extends SegmentableSubpath>(subs: readonly T[]): GlyphClu
  * (rightmost cluster first). Marks attach to the horizontally/euclidically
  * nearest base glyph.
  */
-function clusterBaseGlyphs<T extends SegmentableSubpath>(subs: readonly T[]): GlyphCluster<T>[] {
+export function groupSubpathsIntoGlyphClusters<T extends SegmentableSubpath>(
+  subs: readonly T[],
+): GlyphCluster<T>[] {
   const bases: T[] = [];
   const marks: T[] = [];
   for (const sub of subs) {
-    const width = sub.bbox.maxX - sub.bbox.minX;
-    const height = sub.bbox.maxY - sub.bbox.minY;
-    if (width >= BASE_GLYPH_MIN_SPAN || height >= BASE_GLYPH_MIN_SPAN) {
+    if (isBaseGlyph(sub)) {
       bases.push(sub);
     } else {
       marks.push(sub);
@@ -180,7 +186,7 @@ export function segmentFragmentSubpathsIntoWords<T extends SegmentableSubpath>(
   if (expectedWordCount <= 1) {
     return [[...subs]];
   }
-  const clusters = clusterBaseGlyphs(subs);
+  const clusters = groupSubpathsIntoGlyphClusters(subs);
   if (clusters.length <= 1) {
     return [[...subs]];
   }
@@ -248,9 +254,10 @@ export function wordEntryFromText(text: string, rasmImlai: string | null): Omit<
 }
 
 /**
- * Every numbered ayah word of a quran-text muṣḥaf, keyed `surah:ayah`.
- * Unnumbered basmalah words are decorations in the source SVGs, so they are
- * skipped. `w` here is the ayah-local word index; a page sidecar renumbers it.
+ * Every numbered ayah word of a quran-text muṣḥaf, keyed `surah:ayah` in the
+ * edition's own count (the count of the source SVGs). Unnumbered basmalah
+ * words are decorations in the source SVGs, so they are skipped. `w` here is
+ * the ayah-local word index; a page sidecar renumbers it.
  */
 export function wordsByAyahFromMushaf(mushaf: Mushaf): Map<string, PageWordEntry[]> {
   const byAyah = new Map<string, PageWordEntry[]>();
@@ -268,4 +275,25 @@ export function wordsByAyahFromMushaf(mushaf: Mushaf): Map<string, PageWordEntry
     list.push({ ...wordEntryFromText(word.text, word.rasm_imlai), w: word.index });
   }
   return byAyah;
+}
+
+/**
+ * Split one ayah's words across two ayahs of the source SVG's count. Used
+ * where an edition's printed count differs from quran-text's: Douri's SVG
+ * splits Al-Mulk's last ayah (30 in quran-text) into 30 (first 3 words) and
+ * 31 (remaining 7), verified against the page 564 fragment subpath counts.
+ */
+export function splitAyahWords(
+  byAyah: Map<string, PageWordEntry[]>,
+  fromKey: string,
+  firstAyahWordCount: number,
+  secondKey: string,
+): void {
+  const words = byAyah.get(fromKey);
+  if (!words || words.length <= firstAyahWordCount) {
+    return;
+  }
+  const second = words.slice(firstAyahWordCount).map((entry, index) => ({ ...entry, w: index + 1 }));
+  byAyah.set(fromKey, words.slice(0, firstAyahWordCount));
+  byAyah.set(secondKey, second);
 }

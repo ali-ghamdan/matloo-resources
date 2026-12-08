@@ -9,12 +9,15 @@
         "zod": "^3.24.2",
       },
       "devDependencies": {
+        "@quran.ws/engine": "^0.11.0",
         "@types/bun": "latest",
         "typescript": "^5.7.2",
       },
     },
   },
   "packages": {
+    "@quran.ws/engine": ["@quran.ws/engine@0.11.0", "", {}, "sha512-qwMN/7TnX4ZVFY1UB/sNpn1eWrhZqR7sGPTyQxm4my7g7xdbLavLr7p9kDn4bT4ozfkEu6sN1HYCgMRN2eJnKw=="],
+
     "@quran.ws/text": ["@quran.ws/text@0.1.0", "", {}, "sha512-CWr2Kp4h1CknaTgSE/OUZ0E0v22AlKPMey7CZPOo4/Juh2cYGj/P2cTX1VJgPGodCnrNP8ucWopwEiCWENR8aA=="],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
