@@ -1,11 +1,11 @@
 import {
-  computeLetterSlabs,
   flattenedPathBounds,
   groupSubpathsIntoGlyphClusters,
   isBaseGlyph,
+  mergeContainedSubpaths,
   mergeOverSplitClusters,
-  slabIndexAt,
-  splitJoinedSubpathByFontMetrics,
+  partitionLettersAcrossComponents,
+  splitJoinedSubpathByFontMetricsIndexed,
   splitPathDataIntoSubpaths,
   type GlyphBBox,
   type SegmentableSubpath,
@@ -112,6 +112,34 @@ function coalescePieces(ds: readonly string[]): string[] {
 /** Per-base-letter advance widths for a `qpc` word, in spelling order. */
 export type LetterAdvancesProvider = (qpc: string) => readonly number[] | null;
 
+function markAttachmentDist(mark: SegmentableSubpath, target: GlyphBBox): number {
+  const dx = mark.cx < target.minX ? target.minX - mark.cx : mark.cx > target.maxX ? mark.cx - target.maxX : 0;
+  const dy = mark.cy < target.minY ? target.minY - mark.cy : mark.cy > target.maxY ? mark.cy - target.maxY : 0;
+  return Math.hypot(dx, dy);
+}
+
+function pickHostLetterForMark(
+  mark: SegmentableSubpath,
+  letterBodyBoxes: ReadonlyMap<number, GlyphBBox>,
+): number {
+  let bestIndex = 0;
+  let bestOverlap = -Infinity;
+  let bestDist = Infinity;
+  for (const [index, box] of letterBodyBoxes) {
+    const overlap = Math.min(mark.bbox.maxX, box.maxX) - Math.max(mark.bbox.minX, box.minX);
+    const dist = markAttachmentDist(mark, box);
+    if (
+      overlap > bestOverlap + 1e-6 ||
+      (Math.abs(overlap - bestOverlap) <= 1e-6 && dist < bestDist)
+    ) {
+      bestOverlap = overlap;
+      bestDist = dist;
+      bestIndex = index;
+    }
+  }
+  return bestIndex;
+}
+
 /**
  * Build the letters page for one words page: every word's subpaths grouped
  * into letters taken from its `qpc` spelling, in spelling order. The words
@@ -143,45 +171,65 @@ function buildLetterWord(
     ? [...provided]
     : Array.from({ length: base.length }, () => 1);
   const membersByLetter = new Map<number, string[]>();
-  const emitPiece = (letterIndex: number, d: string): void => {
+  const bodySubsByLetter = new Map<number, SegmentableSubpath[]>();
+  const emitBody = (letterIndex: number, sub: SplittableSubpath): void => {
     const list = membersByLetter.get(letterIndex) ?? [];
-    list.push(d);
+    list.push(sub.d);
     membersByLetter.set(letterIndex, list);
+    const boxes = bodySubsByLetter.get(letterIndex) ?? [];
+    boxes.push(sub);
+    bodySubsByLetter.set(letterIndex, boxes);
   };
 
-  const clusters = groupSubpathsIntoGlyphClusters(subpaths);
-  if (clusters.length >= base.length) {
+  const rawBodies = subpaths.filter((sub) => isBaseGlyph(sub));
+  const effectiveBodies = rawBodies.length > 0 ? rawBodies : subpaths;
+  const marks = rawBodies.length > 0 ? subpaths.filter((sub) => !isBaseGlyph(sub)) : [];
+  const bodyComponents = mergeContainedSubpaths(effectiveBodies);
+
+  if (bodyComponents.length >= base.length) {
+    const clusters = groupSubpathsIntoGlyphClusters(bodyComponents);
     const merged = clusters.length > base.length
       ? mergeOverSplitClusters(clusters, base.length)
       : clusters;
     merged.forEach((cluster, index) => {
       for (const sub of cluster.subs) {
-        emitPiece(index, sub.d);
+        emitBody(index, sub);
       }
     });
   } else {
-    const slabs = computeLetterSlabs(unionBounds(subpaths), advances);
-    for (const sub of subpaths) {
-      if (!isBaseGlyph(sub)) {
-        emitPiece(slabIndexAt(slabs, sub.cx), sub.d);
-        continue;
+    const counts = partitionLettersAcrossComponents(
+      bodyComponents.map((comp) => Math.max(0.1, comp.bbox.maxX - comp.bbox.minX)),
+      advances,
+    );
+    let letterOffset = 0;
+    bodyComponents.forEach((comp, compIdx) => {
+      const count = counts[compIdx] ?? 1;
+      if (count <= 1) {
+        emitBody(letterOffset, comp);
+      } else {
+        const pieces = splitJoinedSubpathByFontMetricsIndexed(
+          comp,
+          count,
+          advances.slice(letterOffset, letterOffset + count),
+        );
+        for (const { slabIndex, piece } of pieces) {
+          emitBody(letterOffset + slabIndex, piece);
+        }
       }
-      const hit = slabs
-        .map((slab, index) => ({ slab, index }))
-        .filter(({ slab }) => sub.bbox.maxX >= slab.minX && sub.bbox.minX <= slab.maxX)
-        .map(({ index }) => index);
-      if (hit.length <= 1) {
-        emitPiece(slabIndexAt(slabs, sub.cx), sub.d);
-        continue;
-      }
-      const pieces = splitJoinedSubpathByFontMetrics(
-        sub,
-        hit.length,
-        hit.map((index) => advances[index] ?? 1),
-      );
-      for (const piece of pieces) {
-        emitPiece(slabIndexAt(slabs, piece.cx), piece.d);
-      }
+      letterOffset += count;
+    });
+  }
+
+  if (marks.length > 0) {
+    const letterBodyBoxes = new Map<number, GlyphBBox>();
+    for (const [index, subs] of bodySubsByLetter) {
+      letterBodyBoxes.set(index, unionBounds(subs));
+    }
+    for (const mark of marks) {
+      const hostIndex = pickHostLetterForMark(mark, letterBodyBoxes);
+      const list = membersByLetter.get(hostIndex) ?? [];
+      list.push(mark.d);
+      membersByLetter.set(hostIndex, list);
     }
   }
 

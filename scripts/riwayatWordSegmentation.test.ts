@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import {
   buildPageWordsJson,
   groupSubpathsIntoGlyphClusters,
+  isBaseGlyph,
+  mergeContainedSubpaths,
   mergeOverSplitClusters,
+  partitionLettersAcrossComponents,
   segmentFragmentSubpathsIntoWords,
   splitJoinedSubpathByFontMetrics,
   splitPathDataIntoSubpaths,
@@ -150,4 +153,32 @@ test("buildPageWordsJson numbers entries in reading order and ignores duplicate 
   expect(json["1:1:1"]?.w).toBe(1);
   expect(json["1:1:2"]?.w).toBe(2);
   expect(json["1:1:2"]?.rasm_uthmani).toBe("ٱللَّهِ");
+});
+
+test("isBaseGlyph classifies wide horizontal diacritics as marks", () => {
+  expect(isBaseGlyph(sub("fathah", 100, 95, 108, 97))).toBe(false);
+  expect(isBaseGlyph(sub("alif", 100, 100, 102, 112))).toBe(true);
+});
+
+test("mergeContainedSubpaths attaches inner counter holes to their enclosing outer contour", () => {
+  const outer: SplittableSubpath = {
+    d: "M60 100L100 100L100 130L60 130Z",
+    bbox: { minX: 60, minY: 100, maxX: 100, maxY: 130 },
+    cx: 80,
+    cy: 115,
+  };
+  const hole: SplittableSubpath = {
+    d: "M72 108L88 108L88 122L72 122Z",
+    bbox: { minX: 72, minY: 108, maxX: 88, maxY: 122 },
+    cx: 80,
+    cy: 115,
+  };
+  const merged = mergeContainedSubpaths([outer, hole]);
+  expect(merged.length).toBe(1);
+  expect(merged[0]!.d).toBe(`${outer.d}${hole.d}`);
+});
+
+test("partitionLettersAcrossComponents distributes letters by component width vs font advances", () => {
+  expect(partitionLettersAcrossComponents([60, 20], [10, 10, 10, 10])).toEqual([3, 1]);
+  expect(partitionLettersAcrossComponents([20, 40], [10, 10, 10])).toEqual([1, 2]);
 });

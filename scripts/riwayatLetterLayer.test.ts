@@ -66,6 +66,24 @@ test("buildLettersSvg splits a joined stroke into one cut piece per base letter"
   expect(letters).not.toContain("data-unsplit");
 });
 
+test("buildLettersSvg keeps wide diacritics and single-letter strokes intact without sub-splits", () => {
+  const markD = "M138 190L166 190L166 192L138 192Z";
+  const singleLetterD = "M180 200L195 200L195 220L180 220Z";
+  const joinedTwoLettersD = "M100 200L160 200L160 220L100 220Z";
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 345 550" data-page="1">`,
+    `<g class="line" data-line="1"><g class="ayah-fragment" data-ayah-key="1:1" data-fragment="1" data-ayah-fragments="1">`,
+    `<g class="word" data-word-key="1:1:1"><path data-kind="body" fill-rule="evenodd" d="${singleLetterD}${joinedTwoLettersD}${markD}"/></g>`,
+    `</g></g></svg>`,
+  ].join("");
+  const letters = buildLettersSvg(svg, new Map([["1:1:1", "وَمَا"]]));
+  // Single-letter stroke and wide diacritic must each appear intact once, never sliced.
+  expect(letters).toContain(singleLetterD);
+  expect(letters).toContain(markD);
+  expect(letters.split(markD).length - 1).toBe(1);
+  expect(letters.match(/<g class="letter"/g)?.length).toBe(3);
+});
+
 test("engine attaches words and letters and styles Sel.wordChars", async () => {
   const qvpConvert = Bun.which("qvp-convert");
   expect(qvpConvert).not.toBeNull();

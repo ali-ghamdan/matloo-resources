@@ -41,13 +41,12 @@ export interface GlyphCluster<T extends SegmentableSubpath = SegmentableSubpath>
   readonly subs: readonly T[];
 }
 
-/** A base glyph spans at least this much horizontally or vertically. */
-const BASE_GLYPH_MIN_SPAN = 2.2;
+/** A base glyph spans at least this much vertically in a 345×550 page viewBox. */
+const BASE_GLYPH_MIN_HEIGHT = 3.5;
 
 /** True when a subpath is a base glyph rather than a diacritic/mark. */
 export function isBaseGlyph(sub: SegmentableSubpath): boolean {
-  return sub.bbox.maxX - sub.bbox.minX >= BASE_GLYPH_MIN_SPAN
-    || sub.bbox.maxY - sub.bbox.minY >= BASE_GLYPH_MIN_SPAN;
+  return sub.bbox.maxY - sub.bbox.minY >= BASE_GLYPH_MIN_HEIGHT;
 }
 
 function bboxDist(x: number, y: number, b: GlyphBBox): number {
@@ -723,6 +722,163 @@ export function flattenedPathBounds(d: string): SegmentableSubpath {
   return { bbox, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
 }
 
+/** Minimum polygon area (in page units²) to keep a clipped piece; drops grazing slivers. */
+const MIN_CLIPPED_PIECE_AREA = 0.02;
+
+/**
+ * Merge any subpath whose bbox is contained inside another subpath's bbox
+ * (inner counter holes of م, و, ه, ع, ص, ط, ف, ق) into its smallest enclosing
+ * outer subpath so outer contours and holes are clipped/assigned together.
+ */
+export function mergeContainedSubpaths(subs: readonly SplittableSubpath[]): SplittableSubpath[] {
+  if (subs.length <= 1) {
+    return [...subs];
+  }
+  const parent = new Array<number>(subs.length).fill(-1);
+  for (let i = 0; i < subs.length; i += 1) {
+    const inner = subs[i]!.bbox;
+    const innerArea = Math.max(0, inner.maxX - inner.minX) * Math.max(0, inner.maxY - inner.minY);
+    let bestOuter = -1;
+    let bestArea = Infinity;
+    for (let j = 0; j < subs.length; j += 1) {
+      if (i === j) continue;
+      const outer = subs[j]!.bbox;
+      const outerArea = Math.max(0, outer.maxX - outer.minX) * Math.max(0, outer.maxY - outer.minY);
+      if (outerArea <= innerArea) continue;
+      const inside =
+        inner.minX >= outer.minX - 0.5 &&
+        inner.maxX <= outer.maxX + 0.5 &&
+        inner.minY >= outer.minY - 0.5 &&
+        inner.maxY <= outer.maxY + 0.5;
+      if (inside && outerArea < bestArea) {
+        bestArea = outerArea;
+        bestOuter = j;
+      }
+    }
+    parent[i] = bestOuter;
+  }
+  const resolveRoot = (idx: number): number => {
+    let cur = idx;
+    const seen = new Set<number>();
+    while (parent[cur] !== -1 && !seen.has(cur)) {
+      seen.add(cur);
+      cur = parent[cur]!;
+    }
+    return cur;
+  };
+  const grouped = new Map<number, SplittableSubpath[]>();
+  for (let i = 0; i < subs.length; i += 1) {
+    const root = resolveRoot(i);
+    const list = grouped.get(root) ?? [];
+    list.push(subs[i]!);
+    grouped.set(root, list);
+  }
+  const out: SplittableSubpath[] = [];
+  for (const [root, group] of grouped) {
+    if (group.length === 1) {
+      out.push(group[0]!);
+    } else {
+      const host = subs[root]!;
+      const rest = group.filter((item) => item !== host).map((item) => item.d).join("");
+      out.push({
+        d: `${host.d}${rest}`,
+        bbox: host.bbox,
+        cx: host.cx,
+        cy: host.cy,
+      });
+    }
+  }
+  return out.sort((a, b) => b.cx - a.cx || b.bbox.maxX - a.bbox.maxX || b.bbox.minX - a.bbox.minX);
+}
+
+/**
+ * Partition `advances.length` base letters across `componentWidths.length` RTL
+ * body components (each receiving >= 1 letter), matching width shares to
+ * font-advance shares via dynamic programming.
+ */
+export function partitionLettersAcrossComponents(
+  componentWidths: readonly number[],
+  advances: readonly number[],
+): number[] {
+  const k = componentWidths.length;
+  const n = advances.length;
+  if (k === 0) return [];
+  if (k === 1) return [n];
+  if (k >= n) return Array.from({ length: k }, () => 1);
+
+  const totalW = componentWidths.reduce((s, w) => s + Math.max(0.1, w), 0);
+  const totalA = advances.reduce((s, a) => s + Math.max(0.1, a), 0);
+  const prefA = [0];
+  for (let i = 0; i < n; i += 1) {
+    prefA.push(prefA[i]! + Math.max(0.1, advances[i]!));
+  }
+
+  const dp: number[][] = Array.from({ length: k + 1 }, () => new Array<number>(n + 1).fill(Infinity));
+  const choice: number[][] = Array.from({ length: k + 1 }, () => new Array<number>(n + 1).fill(0));
+  dp[0]![0] = 0;
+
+  for (let c = 1; c <= k; c += 1) {
+    const wShare = Math.max(0.1, componentWidths[c - 1]!) / totalW;
+    const minJ = c;
+    const maxJ = n - (k - c);
+    for (let j = minJ; j <= maxJ; j += 1) {
+      for (let prev = c - 1; prev <= j - 1; prev += 1) {
+        if (!Number.isFinite(dp[c - 1]![prev]!)) continue;
+        const aShare = (prefA[j]! - prefA[prev]!) / totalA;
+        const cost = dp[c - 1]![prev]! + Math.abs(wShare - aShare);
+        if (cost < dp[c]![j]!) {
+          dp[c]![j] = cost;
+          choice[c]![j] = j - prev;
+        }
+      }
+    }
+  }
+
+  const counts = new Array<number>(k).fill(1);
+  let cur = n;
+  for (let c = k; c >= 1; c -= 1) {
+    const cnt = choice[c]![cur] || 1;
+    counts[c - 1] = cnt;
+    cur -= cnt;
+  }
+  return counts;
+}
+
+/**
+ * Split a joined subpath into one piece per slab, returning each piece paired
+ * with its 0-based `slabIndex` in `0..targetLetterCount - 1`.
+ */
+export function splitJoinedSubpathByFontMetricsIndexed(
+  subpath: SplittableSubpath,
+  targetLetterCount: number,
+  fontMetrics: readonly number[],
+): { readonly slabIndex: number; readonly piece: SplittableSubpath }[] {
+  if (targetLetterCount <= 1) {
+    return [{ slabIndex: 0, piece: subpath }];
+  }
+  const advances = fontMetrics.length === targetLetterCount
+    ? fontMetrics
+    : Array.from({ length: targetLetterCount }, () => 1);
+  const rings = flattenPathRings(subpath.d);
+  if (rings.length === 0) {
+    return [{ slabIndex: 0, piece: subpath }];
+  }
+  const bounds = flattenedPathBounds(subpath.d);
+  const slabs = computeLetterSlabs(bounds.bbox, advances);
+  const pieces: { slabIndex: number; piece: SplittableSubpath }[] = [];
+  slabs.forEach((slab, slabIndex) => {
+    const clippedRings = rings
+      .map((ring) => clipRingToSlab(ring, slab.minX, slab.maxX))
+      .filter((ring) => ring.length >= 3 && polygonArea(ring) > MIN_CLIPPED_PIECE_AREA);
+    if (clippedRings.length === 0) {
+      return;
+    }
+    const d = clippedRings.map(ringToPathD).join("");
+    pieces.push({ slabIndex, piece: { d, ...flattenedPathBounds(d) } });
+  });
+  return pieces.length > 0 ? pieces : [{ slabIndex: 0, piece: subpath }];
+}
+
 /**
  * Split a subpath that joins several base letters into one closed piece per
  * letter, in RTL spelling order. Cut X positions come from `fontMetrics`
@@ -733,28 +889,5 @@ export function splitJoinedSubpathByFontMetrics(
   targetLetterCount: number,
   fontMetrics: readonly number[],
 ): SplittableSubpath[] {
-  if (targetLetterCount <= 1) {
-    return [subpath];
-  }
-  const advances = fontMetrics.length === targetLetterCount
-    ? fontMetrics
-    : Array.from({ length: targetLetterCount }, () => 1);
-  const rings = flattenPathRings(subpath.d);
-  if (rings.length === 0) {
-    return [subpath];
-  }
-  const bounds = flattenedPathBounds(subpath.d);
-  const slabs = computeLetterSlabs(bounds.bbox, advances);
-  const pieces: SplittableSubpath[] = [];
-  for (const slab of slabs) {
-    const clippedRings = rings
-      .map((ring) => clipRingToSlab(ring, slab.minX, slab.maxX))
-      .filter((ring) => ring.length >= 3 && polygonArea(ring) > 1e-9);
-    if (clippedRings.length === 0) {
-      continue;
-    }
-    const d = clippedRings.map(ringToPathD).join("");
-    pieces.push({ d, ...flattenedPathBounds(d) });
-  }
-  return pieces.length > 0 ? pieces : [subpath];
+  return splitJoinedSubpathByFontMetricsIndexed(subpath, targetLetterCount, fontMetrics).map((entry) => entry.piece);
 }
