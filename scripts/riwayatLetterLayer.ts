@@ -174,7 +174,7 @@ function buildLetterWord(
   const bodySubsByLetter = new Map<number, SegmentableSubpath[]>();
   const emitBody = (letterIndex: number, sub: SplittableSubpath): void => {
     const list = membersByLetter.get(letterIndex) ?? [];
-    list.push(sub.d);
+    list.push(...(sub.ds ?? [sub.d]));
     membersByLetter.set(letterIndex, list);
     const boxes = bodySubsByLetter.get(letterIndex) ?? [];
     boxes.push(sub);

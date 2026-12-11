@@ -380,6 +380,7 @@ export function mergeOverSplitClusters<T extends SegmentableSubpath>(
 /** A subpath carrying its path data, as the letter layer splits it. */
 export interface SplittableSubpath extends SegmentableSubpath {
   readonly d: string;
+  readonly ds?: readonly string[];
 }
 
 export interface PathPoint {
@@ -779,9 +780,10 @@ export function mergeContainedSubpaths(subs: readonly SplittableSubpath[]): Spli
       out.push(group[0]!);
     } else {
       const host = subs[root]!;
-      const rest = group.filter((item) => item !== host).map((item) => item.d).join("");
+      const ds = [host.d, ...group.filter((item) => item !== host).flatMap((item) => item.ds ?? [item.d])];
       out.push({
-        d: `${host.d}${rest}`,
+        d: ds.join(""),
+        ds,
         bbox: host.bbox,
         cx: host.cx,
         cy: host.cy,
@@ -873,8 +875,9 @@ export function splitJoinedSubpathByFontMetricsIndexed(
     if (clippedRings.length === 0) {
       return;
     }
-    const d = clippedRings.map(ringToPathD).join("");
-    pieces.push({ slabIndex, piece: { d, ...flattenedPathBounds(d) } });
+    const ds = clippedRings.map(ringToPathD);
+    const d = ds.join("");
+    pieces.push({ slabIndex, piece: { d, ds, ...flattenedPathBounds(d) } });
   });
   return pieces.length > 0 ? pieces : [{ slabIndex: 0, piece: subpath }];
 }
