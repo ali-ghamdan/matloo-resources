@@ -84,6 +84,20 @@ test("buildLettersSvg keeps wide diacritics and single-letter strokes intact wit
   expect(letters.match(/<g class="letter"/g)?.length).toBe(3);
 });
 
+test("buildLettersSvg still emits cut pieces when all word subpaths are shorter than BASE_GLYPH_MIN_HEIGHT", () => {
+  const shortA = "M120 200L130 200L130 202.5L120 202.5Z";
+  const shortB = "M100 200L110 200L110 202.5L100 202.5Z";
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 345 550" data-page="1">`,
+    `<g class="line" data-line="1"><g class="ayah-fragment" data-ayah-key="1:1" data-fragment="1" data-ayah-fragments="1">`,
+    `<g class="word" data-word-key="1:1:1"><path data-kind="body" fill-rule="evenodd" d="${shortA}${shortB}"/></g>`,
+    `</g></g></svg>`,
+  ].join("");
+  const letters = buildLettersSvg(svg, new Map([["1:1:1", "بِ"]]));
+  expect(letters).toContain(`data-cut="1"`);
+  expect(letters.match(/<g class="letter"/g)?.length).toBe(1);
+});
+
 test("engine attaches words and letters and styles Sel.wordChars", async () => {
   const qvpConvert = Bun.which("qvp-convert");
   expect(qvpConvert).not.toBeNull();

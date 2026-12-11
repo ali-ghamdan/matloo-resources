@@ -1,6 +1,5 @@
 import {
   flattenedPathBounds,
-  groupSubpathsIntoGlyphClusters,
   isBaseGlyph,
   mergeContainedSubpaths,
   mergeOverSplitClusters,
@@ -8,6 +7,7 @@ import {
   splitJoinedSubpathByFontMetricsIndexed,
   splitPathDataIntoSubpaths,
   type GlyphBBox,
+  type GlyphCluster,
   type SegmentableSubpath,
   type SplittableSubpath,
 } from "./riwayatWordSegmentation";
@@ -187,7 +187,12 @@ function buildLetterWord(
   const bodyComponents = mergeContainedSubpaths(effectiveBodies);
 
   if (bodyComponents.length >= base.length) {
-    const clusters = groupSubpathsIntoGlyphClusters(bodyComponents);
+    const clusters: GlyphCluster<SplittableSubpath>[] = bodyComponents.map((comp) => ({
+      bbox: comp.bbox,
+      cx: comp.cx,
+      cy: comp.cy,
+      subs: [comp],
+    }));
     const merged = clusters.length > base.length
       ? mergeOverSplitClusters(clusters, base.length)
       : clusters;
