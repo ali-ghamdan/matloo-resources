@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
 import {
   buildPageWordsJson,
+  groupSubpathsIntoGlyphClusters,
+  mergeOverSplitClusters,
   segmentFragmentSubpathsIntoWords,
+  splitJoinedSubpathByFontMetrics,
+  splitPathDataIntoSubpaths,
   type SegmentableSubpath,
+  type SplittableSubpath,
 } from "./riwayatWordSegmentation";
 
 interface TestSub extends SegmentableSubpath {
@@ -67,6 +72,69 @@ test("segmentFragmentSubpathsIntoWords partitions overlapping clusters into non-
   expect(words.length).toBe(2);
   expect(words.every((bucket) => bucket.length > 0)).toBe(true);
   expect(words.flatMap(ids).sort()).toEqual(["left", "right"]);
+});
+
+test("mergeOverSplitClusters merges the horizontally closest adjacent pair down to baseCount", () => {
+  const subs = [
+    sub("right", 100, 100, 120, 120),
+    sub("middle-a", 70, 100, 90, 120),
+    sub("middle-b", 62, 100, 68, 120),
+    sub("left", 10, 100, 30, 120),
+  ];
+  const clusters = groupSubpathsIntoGlyphClusters(subs);
+  expect(clusters.length).toBe(4);
+  const merged = mergeOverSplitClusters(clusters, 3);
+  expect(merged.length).toBe(3);
+  expect(merged.map((c) => ids(c.subs))).toEqual([
+    ["right"],
+    ["middle-a", "middle-b"],
+    ["left"],
+  ]);
+});
+
+test("mergeOverSplitClusters merges inner contours into their container first", () => {
+  const subs = [
+    sub("outer", 60, 100, 100, 130),
+    sub("hole", 72, 108, 88, 122),
+    sub("other", 10, 100, 30, 130),
+  ];
+  const clusters = groupSubpathsIntoGlyphClusters(subs);
+  expect(clusters.length).toBe(3);
+  const merged = mergeOverSplitClusters(clusters, 2);
+  expect(merged.map((c) => [...ids(c.subs)].sort())).toEqual([
+    ["hole", "outer"],
+    ["other"],
+  ]);
+});
+
+test("splitPathDataIntoSubpaths splits joined path data at each moveto", () => {
+  expect(splitPathDataIntoSubpaths("M0 0L10 0ZM20 0L30 0Z")).toEqual(["M0 0L10 0Z", "M20 0L30 0Z"]);
+  expect(splitPathDataIntoSubpaths("M0 0L10 0Z")).toEqual(["M0 0L10 0Z"]);
+});
+
+test("splitJoinedSubpathByFontMetrics cuts a joined stroke at font-guided X boundaries", () => {
+  const joined: SplittableSubpath = {
+    d: "M0 100L100 100L100 120L0 120Z",
+    bbox: { minX: 0, minY: 100, maxX: 100, maxY: 120 },
+    cx: 50,
+    cy: 110,
+  };
+  // First letter (rightmost) gets 3/4 of the advance, second gets 1/4.
+  const pieces = splitJoinedSubpathByFontMetrics(joined, 2, [3, 1]);
+  expect(pieces.length).toBe(2);
+  expect(pieces[0]!.bbox).toEqual({ minX: 25, minY: 100, maxX: 100, maxY: 120 });
+  expect(pieces[1]!.bbox).toEqual({ minX: 0, minY: 100, maxX: 25, maxY: 120 });
+  expect(pieces[0]!.d).toContain("Z");
+});
+
+test("splitJoinedSubpathByFontMetrics keeps single-letter subpaths intact", () => {
+  const single: SplittableSubpath = {
+    d: "M0 100L20 100L20 112L0 112Z",
+    bbox: { minX: 0, minY: 100, maxX: 20, maxY: 112 },
+    cx: 10,
+    cy: 106,
+  };
+  expect(splitJoinedSubpathByFontMetrics(single, 1, [1])).toEqual([single]);
 });
 
 test("buildPageWordsJson numbers entries in reading order and ignores duplicate keys", () => {

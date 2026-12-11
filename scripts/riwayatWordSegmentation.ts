@@ -297,3 +297,464 @@ export function splitAyahWords(
   byAyah.set(fromKey, words.slice(0, firstAyahWordCount));
   byAyah.set(secondKey, second);
 }
+
+/**
+ * Merge clusters down to `baseCount` when glyph strokes outnumber base
+ * letters (audit: the common case — inner contours and elongated marks are
+ * classified as base glyphs). Merge order: a cluster contained in another's
+ * bbox (an inner contour) joins its container; a mark-like cluster (short,
+ * e.g. a fatḥah stroke) joins the neighbour it overlaps most in X; anything
+ * left merges with its horizontally closest neighbour.
+ */
+export function mergeOverSplitClusters<T extends SegmentableSubpath>(
+  clusters: readonly GlyphCluster<T>[],
+  baseCount: number,
+): GlyphCluster<T>[] {
+  const merged = clusters.map((cluster) => makeCluster([...cluster.subs]));
+  const mergeAt = (keep: number, drop: number): void => {
+    merged[keep] = makeCluster([...merged[keep]!.subs, ...merged[drop]!.subs]);
+    merged.splice(drop, 1);
+  };
+  while (merged.length > baseCount && merged.length > 1) {
+    // 1. Contained cluster (inner contour) into its smallest container.
+    let contained: { inner: number; outer: number } | null = null;
+    let smallestOuterArea = Infinity;
+    for (let i = 0; i < merged.length; i += 1) {
+      for (let j = 0; j < merged.length; j += 1) {
+        if (i === j) continue;
+        const inner = merged[i]!.bbox;
+        const outer = merged[j]!.bbox;
+        const inside =
+          inner.minX >= outer.minX - 0.5 && inner.maxX <= outer.maxX + 0.5 &&
+          inner.minY >= outer.minY - 0.5 && inner.maxY <= outer.maxY + 0.5;
+        if (!inside) continue;
+        const area = (outer.maxX - outer.minX) * (outer.maxY - outer.minY);
+        if (area < smallestOuterArea) {
+          smallestOuterArea = area;
+          contained = { inner: i, outer: j };
+        }
+      }
+    }
+    if (contained) {
+      mergeAt(contained.outer, contained.inner);
+      continue;
+    }
+    // 2. Mark-like cluster (height below letter strokes) into its largest X-overlap neighbour.
+    const markIndex = merged.findIndex(
+      (cluster) => cluster.bbox.maxY - cluster.bbox.minY < 3.5,
+    );
+    if (markIndex >= 0) {
+      const mark = merged[markIndex]!.bbox;
+      let best = -1;
+      let bestOverlap = -Infinity;
+      for (const neighbour of [markIndex - 1, markIndex + 1]) {
+        if (neighbour < 0 || neighbour >= merged.length) continue;
+        const b = merged[neighbour]!.bbox;
+        const overlap = Math.min(mark.maxX, b.maxX) - Math.max(mark.minX, b.minX);
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          best = neighbour;
+        }
+      }
+      if (best >= 0) {
+        // Merge into the earlier index to keep RTL order stable.
+        mergeAt(Math.min(best, markIndex), Math.max(best, markIndex));
+        continue;
+      }
+    }
+    // 3. Horizontally closest adjacent pair (clusters are in RTL order).
+    let bestIndex = 0;
+    let bestGap = Infinity;
+    for (let i = 0; i + 1 < merged.length; i += 1) {
+      const gap = merged[i]!.bbox.minX - merged[i + 1]!.bbox.maxX;
+      if (gap < bestGap) {
+        bestGap = gap;
+        bestIndex = i;
+      }
+    }
+    const replacement = makeCluster([...merged[bestIndex]!.subs, ...merged[bestIndex + 1]!.subs]);
+    merged.splice(bestIndex, 2, replacement);
+  }
+  return merged;
+}
+
+/** A subpath carrying its path data, as the letter layer splits it. */
+export interface SplittableSubpath extends SegmentableSubpath {
+  readonly d: string;
+}
+
+export interface PathPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Split joined path data into one `d` per subpath (each starting at `M`/`m`). */
+export function splitPathDataIntoSubpaths(d: string): string[] {
+  const starts: number[] = [];
+  const re = /[Mm]/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(d)) !== null) {
+    starts.push(match.index);
+  }
+  if (starts.length <= 1) {
+    return d.trim().length > 0 ? [d] : [];
+  }
+  return starts
+    .map((start, index) => d.slice(start, starts[index + 1] ?? d.length).trim())
+    .filter((part) => part.length > 0);
+}
+
+function pointLineDist(p: PathPoint, a: PathPoint, b: PathPoint): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len === 0) {
+    return Math.hypot(p.x - a.x, p.y - a.y);
+  }
+  return Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len;
+}
+
+function flattenCubic(p0: PathPoint, p1: PathPoint, p2: PathPoint, p3: PathPoint, out: PathPoint[], depth: number): void {
+  if (depth >= 10 || (pointLineDist(p1, p0, p3) <= 0.05 && pointLineDist(p2, p0, p3) <= 0.05)) {
+    out.push(p3);
+    return;
+  }
+  const mid = (a: PathPoint, b: PathPoint): PathPoint => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const q0 = mid(p0, p1);
+  const q1 = mid(p1, p2);
+  const q2 = mid(p2, p3);
+  const r0 = mid(q0, q1);
+  const r1 = mid(q1, q2);
+  const m = mid(r0, r1);
+  flattenCubic(p0, q0, r0, m, out, depth + 1);
+  flattenCubic(m, r1, q2, p3, out, depth + 1);
+}
+
+function flattenQuad(p0: PathPoint, p1: PathPoint, p2: PathPoint, out: PathPoint[], depth: number): void {
+  if (depth >= 10 || pointLineDist(p1, p0, p2) <= 0.05) {
+    out.push(p2);
+    return;
+  }
+  const mid = (a: PathPoint, b: PathPoint): PathPoint => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const q0 = mid(p0, p1);
+  const q1 = mid(p1, p2);
+  const m = mid(q0, q1);
+  flattenQuad(p0, q0, m, out, depth + 1);
+  flattenQuad(m, q1, p2, out, depth + 1);
+}
+
+/** Flattened rings of a path's subpaths: one point ring per `M..Z` subpath. */
+export function flattenPathRings(d: string): PathPoint[][] {
+  const tokens = d.match(/[MmLlHhVvCcSsQqTtAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) ?? [];
+  const rings: PathPoint[][] = [];
+  let ring: PathPoint[] = [];
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let pcx = 0;
+  let pcy = 0;
+  let pqx = 0;
+  let pqy = 0;
+  let prevCubic = false;
+  let prevQuad = false;
+  let cmd = "";
+  let i = 0;
+  const num = (): number => {
+    const v = Number(tokens[i]);
+    i += 1;
+    return Number.isNaN(v) ? 0 : v;
+  };
+  const flush = (): void => {
+    if (ring.length > 0) {
+      rings.push(ring);
+    }
+    ring = [];
+  };
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    if (/^[A-Za-z]$/.test(tok)) {
+      cmd = tok;
+      i += 1;
+      if (cmd === "Z" || cmd === "z") {
+        flush();
+        cx = sx;
+        cy = sy;
+        prevCubic = false;
+        prevQuad = false;
+        cmd = "";
+      }
+      continue;
+    }
+    if (!cmd) {
+      i += 1;
+      continue;
+    }
+    const rel = cmd >= "a" && cmd <= "z";
+    const up = cmd.toUpperCase();
+    const pt = (x: number, y: number): PathPoint => (rel ? { x: x + cx, y: y + cy } : { x, y });
+    if (up === "M") {
+      const p = pt(num(), num());
+      flush();
+      ring = [p];
+      cx = p.x;
+      cy = p.y;
+      sx = p.x;
+      sy = p.y;
+      cmd = rel ? "l" : "L";
+      prevCubic = false;
+      prevQuad = false;
+    } else if (up === "L") {
+      const p = pt(num(), num());
+      ring.push(p);
+      cx = p.x;
+      cy = p.y;
+      prevCubic = false;
+      prevQuad = false;
+    } else if (up === "H") {
+      const x = rel ? num() + cx : num();
+      ring.push({ x, y: cy });
+      cx = x;
+      prevCubic = false;
+      prevQuad = false;
+    } else if (up === "V") {
+      const y = rel ? num() + cy : num();
+      ring.push({ x: cx, y });
+      cy = y;
+      prevCubic = false;
+      prevQuad = false;
+    } else if (up === "C") {
+      const p1 = pt(num(), num());
+      const p2 = pt(num(), num());
+      const p3 = pt(num(), num());
+      flattenCubic({ x: cx, y: cy }, p1, p2, p3, ring, 0);
+      pcx = p2.x;
+      pcy = p2.y;
+      prevCubic = true;
+      prevQuad = false;
+      cx = p3.x;
+      cy = p3.y;
+    } else if (up === "S") {
+      const p2 = pt(num(), num());
+      const p3 = pt(num(), num());
+      const p1 = prevCubic ? { x: 2 * cx - pcx, y: 2 * cy - pcy } : { x: cx, y: cy };
+      flattenCubic({ x: cx, y: cy }, p1, p2, p3, ring, 0);
+      pcx = p2.x;
+      pcy = p2.y;
+      prevCubic = true;
+      prevQuad = false;
+      cx = p3.x;
+      cy = p3.y;
+    } else if (up === "Q") {
+      const p1 = pt(num(), num());
+      const p2 = pt(num(), num());
+      flattenQuad({ x: cx, y: cy }, p1, p2, ring, 0);
+      pqx = p1.x;
+      pqy = p1.y;
+      prevQuad = true;
+      prevCubic = false;
+      cx = p2.x;
+      cy = p2.y;
+    } else if (up === "T") {
+      const p2 = pt(num(), num());
+      const p1 = prevQuad ? { x: 2 * cx - pqx, y: 2 * cy - pqy } : { x: cx, y: cy };
+      flattenQuad({ x: cx, y: cy }, p1, p2, ring, 0);
+      pqx = p1.x;
+      pqy = p1.y;
+      prevQuad = true;
+      prevCubic = false;
+      cx = p2.x;
+      cy = p2.y;
+    } else if (up === "A") {
+      const rx = Math.abs(num());
+      const ry = Math.abs(num());
+      num();
+      const large = num() !== 0;
+      const sweep = num() !== 0;
+      const p3 = pt(num(), num());
+      const from: PathPoint = { x: cx, y: cy };
+      if (rx > 0 && ry > 0 && (from.x !== p3.x || from.y !== p3.y)) {
+        const dx = (from.x - p3.x) / 2;
+        const dy = (from.y - p3.y) / 2;
+        const lambda = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
+        const scale = lambda > 1 ? Math.sqrt(lambda) : 1;
+        const erx = rx * scale;
+        const ery = ry * scale;
+        const numSq = erx * erx * ery * ery - erx * erx * dy * dy - ery * ery * dx * dx;
+        const co = (large === sweep ? 1 : -1) * (numSq > 0 ? Math.sqrt(numSq / (erx * erx * ery * ery + numSq)) : 0);
+        const ccx = co * (erx * dy) / ery + (from.x + p3.x) / 2;
+        const ccy = co * (-ery * dx) / erx + (from.y + p3.y) / 2;
+        const angle = (px: number, py: number): number => {
+          const ux = (px - ccx) / erx;
+          const uy = (py - ccy) / ery;
+          return Math.atan2(uy, ux);
+        };
+        let delta = angle(p3.x, p3.y) - angle(from.x, from.y);
+        if (!sweep && delta > 0) delta -= 2 * Math.PI;
+        if (sweep && delta < 0) delta += 2 * Math.PI;
+        const steps = Math.max(2, Math.ceil(Math.abs(delta) / (Math.PI / 12)));
+        for (let s = 1; s <= steps; s += 1) {
+          const a = angle(from.x, from.y) + (delta * s) / steps;
+          ring.push({ x: ccx + erx * Math.cos(a), y: ccy + ery * Math.sin(a) });
+        }
+      } else {
+        ring.push(p3);
+      }
+      cx = p3.x;
+      cy = p3.y;
+      prevCubic = false;
+      prevQuad = false;
+    } else {
+      i += 1;
+    }
+  }
+  flush();
+  return rings.filter((candidate) => candidate.length > 0);
+}
+
+function fmtPathNum(n: number): string {
+  const r = Math.round(n * 10000) / 10000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+
+function ringToPathD(ring: readonly PathPoint[]): string {
+  if (ring.length === 0) {
+    return "";
+  }
+  const [first, ...rest] = ring;
+  return `M${fmtPathNum(first!.x)} ${fmtPathNum(first!.y)}` + rest.map((p) => `L${fmtPathNum(p.x)} ${fmtPathNum(p.y)}`).join("") + "Z";
+}
+
+function polygonArea(ring: readonly PathPoint[]): number {
+  let sum = 0;
+  for (let i = 0; i < ring.length; i += 1) {
+    const p = ring[i]!;
+    const q = ring[(i + 1) % ring.length]!;
+    sum += p.x * q.y - q.x * p.y;
+  }
+  return Math.abs(sum) / 2;
+}
+
+function clipRingHalfPlane(ring: readonly PathPoint[], keep: (p: PathPoint) => boolean, cross: (a: PathPoint, b: PathPoint) => PathPoint): PathPoint[] {
+  const out: PathPoint[] = [];
+  for (let i = 0; i < ring.length; i += 1) {
+    const curr = ring[i]!;
+    const prev = ring[(i + ring.length - 1) % ring.length]!;
+    const currIn = keep(curr);
+    const prevIn = keep(prev);
+    if (currIn) {
+      if (!prevIn) {
+        out.push(cross(prev, curr));
+      }
+      out.push(curr);
+    } else if (prevIn) {
+      out.push(cross(prev, curr));
+    }
+  }
+  return out;
+}
+
+/** Clip one flattened ring to the vertical slab `[minX, maxX]`. */
+export function clipRingToSlab(ring: readonly PathPoint[], minX: number, maxX: number): PathPoint[] {
+  const atX = (x: number) => (a: PathPoint, b: PathPoint): PathPoint => {
+    const t = b.x === a.x ? 0 : (x - a.x) / (b.x - a.x);
+    return { x, y: a.y + (b.y - a.y) * t };
+  };
+  const right = clipRingHalfPlane(ring, (p) => p.x <= maxX, atX(maxX));
+  return clipRingHalfPlane(right, (p) => p.x >= minX, atX(minX));
+}
+
+/** Vertical slabs for base letters in spelling (RTL) order, from advance widths. */
+export function computeLetterSlabs(
+  bbox: GlyphBBox,
+  advances: readonly number[],
+): { readonly minX: number; readonly maxX: number }[] {
+  const total = advances.reduce((sum, adv) => sum + Math.max(0, adv), 0);
+  const width = Math.max(0, bbox.maxX - bbox.minX);
+  const slabs: { minX: number; maxX: number }[] = [];
+  let cursor = bbox.maxX;
+  advances.forEach((adv, index) => {
+    const share = total > 0 ? Math.max(0, adv) / total : 1 / advances.length;
+    const slabWidth = index === advances.length - 1 ? cursor - bbox.minX : width * share;
+    slabs.push({ minX: cursor - slabWidth, maxX: cursor });
+    cursor -= slabWidth;
+  });
+  return slabs;
+}
+
+/** Index of the slab containing `x`, or the nearest slab when outside all. */
+export function slabIndexAt(slabs: readonly { readonly minX: number; readonly maxX: number }[], x: number): number {
+  for (let i = 0; i < slabs.length; i += 1) {
+    if (x >= slabs[i]!.minX && x <= slabs[i]!.maxX) {
+      return i;
+    }
+  }
+  let best = 0;
+  let bestDist = Infinity;
+  slabs.forEach((slab, index) => {
+    const dist = x < slab.minX ? slab.minX - x : x > slab.maxX ? x - slab.maxX : 0;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = index;
+    }
+  });
+  return best;
+}
+
+/** Bounds of a path from its flattened curve points (not control points). */
+export function flattenedPathBounds(d: string): SegmentableSubpath {
+  const rings = flattenPathRings(d);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const ring of rings) {
+    for (const p of ring) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
+  }
+  if (!Number.isFinite(minX)) {
+    return { bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 }, cx: 0, cy: 0 };
+  }
+  const bbox = { minX, minY, maxX, maxY };
+  return { bbox, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+}
+
+/**
+ * Split a subpath that joins several base letters into one closed piece per
+ * letter, in RTL spelling order. Cut X positions come from `fontMetrics`
+ * (per-letter advance widths for the letters this subpath spans).
+ */
+export function splitJoinedSubpathByFontMetrics(
+  subpath: SplittableSubpath,
+  targetLetterCount: number,
+  fontMetrics: readonly number[],
+): SplittableSubpath[] {
+  if (targetLetterCount <= 1) {
+    return [subpath];
+  }
+  const advances = fontMetrics.length === targetLetterCount
+    ? fontMetrics
+    : Array.from({ length: targetLetterCount }, () => 1);
+  const rings = flattenPathRings(subpath.d);
+  if (rings.length === 0) {
+    return [subpath];
+  }
+  const bounds = flattenedPathBounds(subpath.d);
+  const slabs = computeLetterSlabs(bounds.bbox, advances);
+  const pieces: SplittableSubpath[] = [];
+  for (const slab of slabs) {
+    const clippedRings = rings
+      .map((ring) => clipRingToSlab(ring, slab.minX, slab.maxX))
+      .filter((ring) => ring.length >= 3 && polygonArea(ring) > 1e-9);
+    if (clippedRings.length === 0) {
+      continue;
+    }
+    const d = clippedRings.map(ringToPathD).join("");
+    pieces.push({ d, ...flattenedPathBounds(d) });
+  }
+  return pieces.length > 0 ? pieces : [subpath];
+}

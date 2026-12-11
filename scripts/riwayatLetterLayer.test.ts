@@ -51,6 +51,21 @@ test("buildLettersSvg groups subpaths into letters in spelling order", () => {
   expect(segmented).toContain(`data-word-key="1:1:1"`);
 });
 
+test("buildLettersSvg splits a joined stroke into one cut piece per base letter", () => {
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 345 550" data-page="1">`,
+    `<g class="line" data-line="1"><g class="ayah-fragment" data-ayah-key="1:1" data-fragment="1" data-ayah-fragments="1">`,
+    `<g class="word" data-word-key="1:1:1"><path data-kind="body" fill-rule="evenodd" d="M100 200L220 200L220 220L100 220Z"/></g>`,
+    `</g></g></svg>`,
+  ].join("");
+  const letters = buildLettersSvg(svg, new Map([["1:1:1", "بَسْمِ"]]));
+  expect(letters).toContain(`data-text="ب" data-index="0" data-at="0"`);
+  expect(letters).toContain(`data-text="س" data-index="1" data-at="2"`);
+  expect(letters).toContain(`data-text="م" data-index="2" data-at="4"`);
+  expect(letters.match(/data-cut="1"/g)?.length).toBeGreaterThanOrEqual(3);
+  expect(letters).not.toContain("data-unsplit");
+});
+
 test("engine attaches words and letters and styles Sel.wordChars", async () => {
   const qvpConvert = Bun.which("qvp-convert");
   expect(qvpConvert).not.toBeNull();

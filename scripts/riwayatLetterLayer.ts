@@ -1,7 +1,15 @@
 import {
+  computeLetterSlabs,
+  flattenedPathBounds,
   groupSubpathsIntoGlyphClusters,
   isBaseGlyph,
+  mergeOverSplitClusters,
+  slabIndexAt,
+  splitJoinedSubpathByFontMetrics,
+  splitPathDataIntoSubpaths,
+  type GlyphBBox,
   type SegmentableSubpath,
+  type SplittableSubpath,
 } from "./riwayatWordSegmentation";
 
 /** A path of a word as the words SVG drew it, with its `d`. */
@@ -56,38 +64,139 @@ function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/**
- * Build the letters page for one words page: every word's paths grouped into
- * letters taken from its `qpc` spelling, in spelling order. Paths keep the
- * exact `d` of the words page, so the letter layer maps them uncut.
- */
-function buildLetterWord(key: string, qpc: string, paths: readonly WordSubpath[]): string {
-  const clusters = groupSubpathsIntoGlyphClusters(paths);
-  const base = baseLetterOffsets(qpc);
-  const children: string[] = [];
-  const n = Math.min(clusters.length, base.length);
-  if (n > 0) {
-    for (let i = 0; i < n; i += 1) {
-      const cluster = clusters[i]!;
-      const members = [...cluster.subs];
-      if (i === n - 1) {
-        for (const extra of clusters.slice(n)) {
-          members.push(...extra.subs);
-        }
-      }
-      const at = base[i]!;
-      const inner = members
-        .map((sub) => `<path data-kind="${isBaseGlyph(sub) ? "body" : "mark"}" d="${sub.d}"/>`)
-        .join("");
-      children.push(
-        `<g class="letter" data-text="${escapeAttr(at.char)}" data-index="${i}" data-at="${at.at}">${inner}</g>`,
-      );
+function unionBounds(subs: readonly SegmentableSubpath[]): GlyphBBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const sub of subs) {
+    minX = Math.min(minX, sub.bbox.minX);
+    minY = Math.min(minY, sub.bbox.minY);
+    maxX = Math.max(maxX, sub.bbox.maxX);
+    maxY = Math.max(maxY, sub.bbox.maxY);
+  }
+  if (!Number.isFinite(minX)) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+/** Command budget per piece; QVL1 allows at most 512 commands per piece. */
+const MAX_PIECE_COMMANDS_BUDGET = 384;
+
+/** Pieces per source body are capped at 64 in QVL1, so a letter's subpaths coalesce. */
+function countPathCommands(d: string): number {
+  return (d.match(/[MLHVCSQTAZ]/g) ?? []).length;
+}
+
+function coalescePieces(ds: readonly string[]): string[] {
+  const pieces: string[] = [];
+  let current = "";
+  let commands = 0;
+  for (const d of ds) {
+    const count = countPathCommands(d);
+    if (current && commands + count > MAX_PIECE_COMMANDS_BUDGET) {
+      pieces.push(current);
+      current = "";
+      commands = 0;
     }
-  } else {
+    current += d;
+    commands += count;
+  }
+  if (current) {
+    pieces.push(current);
+  }
+  return pieces;
+}
+
+/** Per-base-letter advance widths for a `qpc` word, in spelling order. */
+export type LetterAdvancesProvider = (qpc: string) => readonly number[] | null;
+
+/**
+ * Build the letters page for one words page: every word's subpaths grouped
+ * into letters taken from its `qpc` spelling, in spelling order. The words
+ * page joins a word's glyphs into one path, so no letter path can map uncut;
+ * every emitted path is a `data-cut="1"` piece of that word body outline.
+ * Glyph clusters map 1:1 when counts match, merge down when over-split, and
+ * joined strokes are split at font-guided X boundaries when under-split.
+ */
+function buildLetterWord(
+  key: string,
+  qpc: string,
+  paths: readonly WordSubpath[],
+  letterAdvances?: LetterAdvancesProvider,
+): string {
+  const base = baseLetterOffsets(qpc);
+  const subpaths: SplittableSubpath[] = paths.flatMap((path) =>
+    splitPathDataIntoSubpaths(path.d).map((d) => ({ d, ...flattenedPathBounds(d) })),
+  );
+  const children: string[] = [];
+  if (base.length === 0 || subpaths.length === 0) {
     for (const path of paths) {
       children.push(`<path data-kind="mark" d="${path.d}"/>`);
     }
+    return `<g class="word" data-word-key="${key}">${children.join("")}</g>`;
   }
+
+  const provided = letterAdvances?.(qpc);
+  const advances = provided && provided.length === base.length
+    ? [...provided]
+    : Array.from({ length: base.length }, () => 1);
+  const membersByLetter = new Map<number, string[]>();
+  const emitPiece = (letterIndex: number, d: string): void => {
+    const list = membersByLetter.get(letterIndex) ?? [];
+    list.push(d);
+    membersByLetter.set(letterIndex, list);
+  };
+
+  const clusters = groupSubpathsIntoGlyphClusters(subpaths);
+  if (clusters.length >= base.length) {
+    const merged = clusters.length > base.length
+      ? mergeOverSplitClusters(clusters, base.length)
+      : clusters;
+    merged.forEach((cluster, index) => {
+      for (const sub of cluster.subs) {
+        emitPiece(index, sub.d);
+      }
+    });
+  } else {
+    const slabs = computeLetterSlabs(unionBounds(subpaths), advances);
+    for (const sub of subpaths) {
+      if (!isBaseGlyph(sub)) {
+        emitPiece(slabIndexAt(slabs, sub.cx), sub.d);
+        continue;
+      }
+      const hit = slabs
+        .map((slab, index) => ({ slab, index }))
+        .filter(({ slab }) => sub.bbox.maxX >= slab.minX && sub.bbox.minX <= slab.maxX)
+        .map(({ index }) => index);
+      if (hit.length <= 1) {
+        emitPiece(slabIndexAt(slabs, sub.cx), sub.d);
+        continue;
+      }
+      const pieces = splitJoinedSubpathByFontMetrics(
+        sub,
+        hit.length,
+        hit.map((index) => advances[index] ?? 1),
+      );
+      for (const piece of pieces) {
+        emitPiece(slabIndexAt(slabs, piece.cx), piece.d);
+      }
+    }
+  }
+
+  base.forEach((at, index) => {
+    const members = membersByLetter.get(index);
+    if (!members || members.length === 0) {
+      return;
+    }
+    const inner = coalescePieces(members)
+      .map((d) => `<path data-kind="body" data-cut="1" d="${d}"/>`)
+      .join("");
+    children.push(
+      `<g class="letter" data-text="${escapeAttr(at.char)}" data-index="${index}" data-at="${at.at}">${inner}</g>`,
+    );
+  });
   return `<g class="word" data-word-key="${key}">${children.join("")}</g>`;
 }
 
@@ -101,6 +210,7 @@ const PATH_RE = /<path\b[^>]*\bd="([^"]*)"[^>]*\/>/g;
 export function buildLettersSvg(
   segmentedSvg: string,
   qpcByWordKey: ReadonlyMap<string, string>,
+  letterAdvances?: LetterAdvancesProvider,
 ): string {
   return segmentedSvg.replace(WORD_RE, (whole, key: string, inner: string) => {
     const qpc = qpcByWordKey.get(key);
@@ -114,7 +224,7 @@ export function buildLettersSvg(
     if (paths.length === 0) {
       return whole;
     }
-    return buildLetterWord(key, qpc, paths);
+    return buildLetterWord(key, qpc, paths, letterAdvances);
   });
 }
 

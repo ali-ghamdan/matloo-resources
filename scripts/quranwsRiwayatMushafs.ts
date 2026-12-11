@@ -14,7 +14,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { Mushaf } from "@quran.ws/text";
-import { buildLettersSvg, buildWordsIndexJson } from "./riwayatLetterLayer";
+import { createFontLetterAdvances } from "./riwayatFontMetrics";
+import {
+  buildLettersSvg,
+  buildWordsIndexJson,
+  type LetterAdvancesProvider,
+} from "./riwayatLetterLayer";
 import {
   buildPageWordsJson,
   segmentFragmentSubpathsIntoWords,
@@ -81,20 +86,31 @@ const INCLUDE_WORDS_SIDECARS = (process.env.INCLUDE_WORDS_SIDECARS ?? "false").t
  * that already holds them.
  */
 const QURAN_TEXT_COMMIT = "c3b19838f0c46adc09be0b6a2c7db337052993a5";
-const QURAN_TEXT_FILES: Readonly<Record<string, string>> = {
+export const QURAN_TEXT_FILES: Readonly<Record<string, string>> = {
   warsh: "4304dfe9b74b618067ac11c19bc78fd2520c975a1e920d1c9611a5055f2bccd7",
   qalun: "e80d4523823332777bb7562127a5e526384c2d1d1623d5fb54153cd1184f48f1",
   shubah: "f5fc82afaf1e478f4df6d2f2f94a9a00ef9927a525bb765491700b590ddac460",
   duri: "4b70645b22d8ef275eacde7587370400fce8312f4ff54074f2d5b58311e9afcb",
 };
 
+/** KFGQPC layout fonts (ali-ghamdan/quran-data-resources, master) per quran-text edition. */
+const LAYOUT_FONT_BASE_URL =
+  "https://raw.githubusercontent.com/ali-ghamdan/quran-data-resources/master/fonts/layouts";
+const LAYOUT_FONT_FILES: Readonly<Record<string, { readonly file: string; readonly sha256: string }>> = {
+  warsh: { file: "warsh.ttf", sha256: "b436fb89e1d26f827cd6a3c4d632fb68a49cc954c4ac90699a9502da25555230" },
+  qalun: { file: "qalon.ttf", sha256: "67b5c938383b6382f3cc10d01829db5a87aed05f56bd0216521b8654ab318f9a" },
+  shubah: { file: "shobah.ttf", sha256: "d6c9029258dfd5a981f3d7bf64764f524508c1f6142448b82b6f5011088e05c4" },
+  duri: { file: "doori.ttf", sha256: "5ff180fbd908b93428b33f6a882c0f5a84f7c1a70f51dc35120aa5829d24ca19" },
+  susi: { file: "sosi.ttf", sha256: "f5f212c35791bd54bb9026f9411a8343c80f08dd351f3cd530b7ccf411ec0795" },
+};
+
 const REPO_ROOT = join(import.meta.dir, "..");
 const RESOURCES_ROOT = join(REPO_ROOT, "resources");
 const OUTPUT_ROOT = join(RESOURCES_ROOT, "mushaf");
 const MANIFEST_PATH = join(RESOURCES_ROOT, "manifest.json");
-const WORK_ROOT = join(REPO_ROOT, ".tmp-riwayat-build");
+export const WORK_ROOT = join(REPO_ROOT, ".tmp-riwayat-build");
 
-const RIWAYAT_MUSHAFS: readonly RiwayahMushafSpec[] = [
+export const RIWAYAT_MUSHAFS: readonly RiwayahMushafSpec[] = [
   {
     id: "warsh_madani",
     text_key: "warsh",
@@ -175,7 +191,7 @@ async function runCommandAsync(cmd: string[], cwd?: string): Promise<void> {
   }
 }
 
-async function downloadFile(url: string, destPath: string, expectedSha256?: string): Promise<void> {
+export async function downloadFile(url: string, destPath: string, expectedSha256?: string): Promise<void> {
   if (existsSync(destPath) && expectedSha256) {
     const existingHash = computeFileSha256(destPath);
     if (existingHash.toLowerCase() === expectedSha256.toLowerCase()) {
@@ -202,7 +218,7 @@ async function downloadFile(url: string, destPath: string, expectedSha256?: stri
   }
 }
 
-function resolveSvgDir(extractedDir: string): string {
+export function resolveSvgDir(extractedDir: string): string {
   const directSvg = join(extractedDir, "svg");
   if (existsSync(directSvg)) {
     return directSvg;
@@ -1296,6 +1312,7 @@ async function convertSvgPagesToQvp(
   preprocessedDir: string,
   qvpWorkDir: string,
   wordsByAyah?: ReadonlyMap<string, readonly PageWordEntry[]>,
+  letterAdvances?: LetterAdvancesProvider,
 ): Promise<string[]> {
   const svgFiles = readdirSync(svgDir)
     .filter((name) => /^\d{3}\.svg$/.test(name))
@@ -1328,7 +1345,7 @@ async function convertSvgPagesToQvp(
     }
   }
   if (wordsByAyah) {
-    await buildLetterLayerFiles(wordsDir, lettersWorkDir, preprocessedDir, lettersDir, indexWorkDir);
+    await buildLetterLayerFiles(wordsDir, lettersWorkDir, preprocessedDir, lettersDir, indexWorkDir, letterAdvances);
     rmSync(lettersWorkDir, { recursive: true, force: true });
   }
 
@@ -1370,6 +1387,7 @@ async function buildRiwayahMushaf(
   spec: RiwayahMushafSpec,
   svgZipPath: string,
   wordsByAyah?: ReadonlyMap<string, readonly PageWordEntry[]>,
+  letterAdvances?: LetterAdvancesProvider,
 ): Promise<ManifestResource> {
   const specWorkDir = join(WORK_ROOT, spec.id);
   const extractDir = join(specWorkDir, "extracted");
@@ -1385,7 +1403,7 @@ async function buildRiwayahMushaf(
 
   const svgDir = resolveSvgDir(extractDir);
   console.log(`[riwayah] Preprocessing and converting page SVGs to .qvp via ${QVP_CONVERT_BIN} svg2qvp...`);
-  const qvpFiles = await convertSvgPagesToQvp(svgDir, join(specWorkDir, "preprocessed"), qvpWorkDir, wordsByAyah);
+  const qvpFiles = await convertSvgPagesToQvp(svgDir, join(specWorkDir, "preprocessed"), qvpWorkDir, wordsByAyah, letterAdvances);
 
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
@@ -1498,6 +1516,7 @@ async function buildLetterLayerFiles(
   wordsSvgDir: string,
   lettersDir: string,
   indexWorkDir: string,
+  letterAdvances?: LetterAdvancesProvider,
 ): Promise<void> {
   mkdirSync(lettersDir, { recursive: true });
   mkdirSync(wordsDir, { recursive: true });
@@ -1518,14 +1537,14 @@ async function buildLetterLayerFiles(
     writeFileSync(join(lettersIndexDir, `${stem}.json`), indexJson, "utf-8");
     writeFileSync(
       join(lettersWorkDir, name),
-      buildLettersSvg(readFileSync(join(lettersWorkDir, name), "utf-8"), qpcByWordKey(wordsJson)),
+      buildLettersSvg(readFileSync(join(lettersWorkDir, name), "utf-8"), qpcByWordKey(wordsJson), letterAdvances),
       "utf-8",
     );
   }
   runCommand([QVP_CONVERT_BIN, "letters", lettersWorkDir, wordsSvgDir, lettersDir, wordsIndexDir, lettersIndexDir]);
 }
 
-async function ensureQuranTextData(dir: string): Promise<void> {
+export async function ensureQuranTextData(dir: string): Promise<void> {
   mkdirSync(dir, { recursive: true });
   for (const [edition, sha256] of Object.entries(QURAN_TEXT_FILES)) {
     const url = `https://raw.githubusercontent.com/quran-ws/quran-text/${QURAN_TEXT_COMMIT}/data/mushaf/${edition}.json`;
@@ -1533,7 +1552,7 @@ async function ensureQuranTextData(dir: string): Promise<void> {
   }
 }
 
-async function loadWordsByAyah(spec: RiwayahMushafSpec, dataDir: string): Promise<Map<string, PageWordEntry[]>> {
+export async function loadWordsByAyah(spec: RiwayahMushafSpec, dataDir: string): Promise<Map<string, PageWordEntry[]>> {
   const path = join(dataDir, `${spec.text_key}.json`);
   if (!existsSync(path)) {
     throw new Error(
@@ -1569,7 +1588,17 @@ async function main(): Promise<void> {
     console.log(`[riwayah] Downloading ${spec.id} from ${spec.svg_zip_url}...`);
     await downloadFile(spec.svg_zip_url, zipPath, spec.svg_zip_sha256);
 
-    const entry = await buildRiwayahMushaf(spec, zipPath, await loadWordsByAyah(spec, quranTextDataDir));
+    const fontSpec = LAYOUT_FONT_FILES[spec.text_key];
+    let letterAdvances: LetterAdvancesProvider | undefined;
+    if (fontSpec) {
+      const fontsDir = join(WORK_ROOT, "fonts");
+      mkdirSync(fontsDir, { recursive: true });
+      const fontPath = join(fontsDir, fontSpec.file);
+      await downloadFile(`${LAYOUT_FONT_BASE_URL}/${fontSpec.file}`, fontPath, fontSpec.sha256);
+      letterAdvances = createFontLetterAdvances(fontPath);
+    }
+
+    const entry = await buildRiwayahMushaf(spec, zipPath, await loadWordsByAyah(spec, quranTextDataDir), letterAdvances);
     builtEntries.push(entry);
     console.log(`[riwayah] Built ${spec.id} (${entry.files.length} pages)`);
   }
