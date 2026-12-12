@@ -98,9 +98,8 @@ test("buildLettersSvg still emits cut pieces when all word subpaths are shorter 
   expect(letters.match(/<g class="letter"/g)?.length).toBe(1);
 });
 
-test("engine attaches words and letters and styles Sel.wordChars", async () => {
+test.skipIf(!Bun.which("qvp-convert"))("engine attaches words and letters and styles Sel.wordChars", async () => {
   const qvpConvert = Bun.which("qvp-convert");
-  expect(qvpConvert).not.toBeNull();
 
   const root = mkdtempSync(join(tmpdir(), "riwayat-letter-layer-"));
   const lettersSvgDir = join(root, "letters-svg");

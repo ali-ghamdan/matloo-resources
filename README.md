@@ -53,4 +53,7 @@ Each `resources/tafsir/<book_slug>/<book_slug>.sqlite` contains two tables:
 
 ```bash
 bun run typecheck
+bun test
 ```
+
+The `qvp-convert` integration test is skipped unless `qvp-convert` is on `PATH`.
