@@ -3,10 +3,33 @@ declare module "@quran.ws/engine" {
     index: number;
     surah: number;
     ayah: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    firstPath: number;
+    nPaths: number;
+  }
+
+  export interface QvpDecoration {
+    index: number;
+    decoration: number;
+    surah: number;
+    ayah: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    firstPath: number;
+    nPaths: number;
   }
 
   export interface QvpPage {
     readonly words: QvpWord[];
+    readonly decorations: QvpDecoration[];
+    readonly table: Uint32Array;
+    readonly ops: Uint8Array;
+    readonly pts: Float32Array;
     attachWords(words: Record<string, unknown>): number;
     attachLetters(bytes: Uint8Array): boolean;
     hasLetters(): boolean;

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { QvpEngine } from "@quran.ws/engine";
+import { QvpEngine, type QvpPage } from "@quran.ws/engine";
 import sharp from "sharp";
 import {
   downloadFile,
@@ -111,6 +111,59 @@ async function resolvePage604Svg(
   return outSvgPath;
 }
 
+// QVP_DECORATION_* kinds (engine web/qvp.js DECORATION)
+const DECO_AYAH_MARK = 0;
+const DECO_SURAH_NAME = 1;
+const DECO_BASMALAH = 2;
+const CROP_PAD = 14;
+
+function fmt(n: number): string {
+  return String(Math.round(n * 100) / 100);
+}
+
+// Port of engine buildPaths() ops translation (Path2D -> SVG commands); buildPaths
+// itself needs DOM Path2D, absent in Bun.
+function at<T>(arr: ArrayLike<T>, i: number): T {
+  return arr[i] as T;
+}
+
+function pathToSvgD(page: QvpPage, i: number): string {
+  const t = page.table;
+  const ops = page.ops;
+  const pts = page.pts;
+  let o = at(t, i * 8);
+  const oe = o + at(t, i * 8 + 1);
+  let k = at(t, i * 8 + 2);
+  let d = "";
+  for (; o < oe; o++) {
+    switch (at(ops, o)) {
+      case 0:
+        d += `M${fmt(at(pts, k))} ${fmt(at(pts, k + 1))}`;
+        k += 2;
+        break;
+      case 1:
+        d += `L${fmt(at(pts, k))} ${fmt(at(pts, k + 1))}`;
+        k += 2;
+        break;
+      case 2:
+        d += `Q${fmt(at(pts, k))} ${fmt(at(pts, k + 1))} ${fmt(at(pts, k + 2))} ${fmt(at(pts, k + 3))}`;
+        k += 4;
+        break;
+      case 3:
+        d += `C${fmt(at(pts, k))} ${fmt(at(pts, k + 1))} ${fmt(at(pts, k + 2))} ${fmt(at(pts, k + 3))} ${fmt(at(pts, k + 4))} ${fmt(at(pts, k + 5))}`;
+        k += 6;
+        break;
+      case 4:
+        d += "Z";
+        break;
+    }
+  }
+  return d;
+}
+
+// cropSvg(words) excludes decorations (surah banner, basmalah are not word records)
+// and clips ayah medallions outside the word bbox, leaving floating basmalah marks.
+// Serialize exactly: surah-112 word paths + banner/basmalah/ayah-mark decorations.
 async function renderAlIkhlasWebp(
   engine: QvpEngine,
   qvpBytes: Uint8Array,
@@ -118,32 +171,58 @@ async function renderAlIkhlasWebp(
 ): Promise<void> {
   const page = engine.loadPage(qvpBytes);
   try {
-    page.setDefaultColor(MUSHAF_INK_HEX);
-    page.theme({
-      ink: MUSHAF_INK_HEX,
-      ayahMark: MUSHAF_INK_HEX,
-      numeral: MUSHAF_INK_HEX,
-      headers: MUSHAF_INK_HEX,
-    });
-    // No page.buildPaths(): it needs DOM Path2D (absent in Bun); cropSvg is pure WASM.
-
-    const ikhlasWordIndices = page.words
-      .filter((w) => w.surah === SURAH_AL_IKHLAS)
-      .map((w) => w.index);
-
-    if (ikhlasWordIndices.length === 0) {
+    const verseWords = page.words.filter((w) => w.surah === SURAH_AL_IKHLAS);
+    if (verseWords.length === 0) {
       throw new Error("Surah Al-Ikhlas (112) words not found on page 604");
     }
 
-    const svg = page.cropSvg(ikhlasWordIndices, {
-      pad: 14,
-      keepAyahMarks: true,
-      background: MUSHAF_BG_HEX,
-    });
-
-    if (!svg) {
-      throw new Error("page.cropSvg returned null for Surah Al-Ikhlas");
+    const decos = page.decorations.filter(
+      (d) =>
+        d.surah === SURAH_AL_IKHLAS &&
+        (d.decoration === DECO_SURAH_NAME ||
+          d.decoration === DECO_BASMALAH ||
+          d.decoration === DECO_AYAH_MARK),
+    );
+    if (!decos.some((d) => d.decoration === DECO_SURAH_NAME)) {
+      throw new Error("Surah-name banner decoration for 112 not found on page 604");
     }
+    if (!decos.some((d) => d.decoration === DECO_BASMALAH)) {
+      throw new Error("Basmalah decoration for 112 not found on page 604");
+    }
+
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    const grow = (r: { x0: number; y0: number; x1: number; y1: number }) => {
+      x0 = Math.min(x0, r.x0);
+      y0 = Math.min(y0, r.y0);
+      x1 = Math.max(x1, r.x1);
+      y1 = Math.max(y1, r.y1);
+    };
+    verseWords.forEach(grow);
+    decos.forEach(grow);
+
+    const parts: string[] = [];
+    const emit = (firstPath: number, nPaths: number) => {
+      for (let i = firstPath; i < firstPath + nPaths; i++) {
+        const evenOdd = ((at(page.table, i * 8 + 4) >>> 24) & 1) === 1;
+        parts.push(
+          `<path d="${pathToSvgD(page, i)}" fill-rule="${evenOdd ? "evenodd" : "nonzero"}"/>`,
+        );
+      }
+    };
+    for (const w of verseWords) emit(w.firstPath, w.nPaths);
+    for (const d of decos) emit(d.firstPath, d.nPaths);
+
+    const vx = x0 - CROP_PAD;
+    const vy = y0 - CROP_PAD;
+    const vw = x1 - x0 + CROP_PAD * 2;
+    const vh = y1 - y0 + CROP_PAD * 2;
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${fmt(vx)} ${fmt(vy)} ${fmt(vw)} ${fmt(vh)}">` +
+      `<rect x="${fmt(vx)}" y="${fmt(vy)}" width="${fmt(vw)}" height="${fmt(vh)}" fill="${MUSHAF_BG_HEX}"/>` +
+      `<g fill="${MUSHAF_INK_HEX}">${parts.join("")}</g></svg>`;
 
     mkdirSync(OUTPUT_DIR, { recursive: true });
     await sharp(Buffer.from(svg, "utf8"))
