@@ -38,11 +38,14 @@ interface RiwayahMushafSpec {
   svg_zip_sha256: string;
   /** quran-text edition key (file under QURAN_TEXT_FILES). */
   text_key: string;
+  upgrade_note?: string;
+  metadata?: Record<string, unknown>;
 }
 
 interface ManifestFile {
   name: string;
-  download_url: string;
+  archive: boolean;
+  url: string;
   sha256: string;
   size: number;
 }
@@ -50,13 +53,11 @@ interface ManifestFile {
 interface ManifestResource {
   id: string;
   type: string;
-  name_ar: string;
-  description_ar: string;
-  version: string;
-  archive: boolean;
-  archive_url?: string;
-  archive_sha256?: string;
-  archive_size?: number;
+  name: string;
+  description: string;
+  version: number;
+  upgrade_note?: string;
+  metadata?: Record<string, unknown>;
   files: ManifestFile[];
 }
 
@@ -73,7 +74,8 @@ const RESOURCES_BASE_URL = (
   "https://huggingface.co/datasets/ali-ghamdan/matloo-resources/resolve/main"
 ).replace(/\/+$/, "");
 
-const RESOURCE_VERSION = process.env.RIWAYAT_VERSION ?? "1.2.0";
+const EXPLICIT_RESOURCE_VERSION = process.env.RIWAYAT_VERSION ? Number(process.env.RIWAYAT_VERSION) : undefined;
+const EXPLICIT_UPGRADE_NOTE = process.env.RIWAYAT_UPGRADE_NOTE?.trim() || undefined;
 const QVP_CONVERT_BIN = process.env.QVP_CONVERT_BIN ?? "qvp-convert";
 const ARCHIVE_MODE = (process.env.MUSHAF_ARCHIVE_MODE ?? "true").toLowerCase() !== "false";
 const INCLUDE_WORDS_SIDECARS = (process.env.INCLUDE_WORDS_SIDECARS ?? "false").toLowerCase() === "true";
@@ -1408,7 +1410,6 @@ async function buildRiwayahMushaf(
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
 
-  const manifestFiles: ManifestFile[] = [];
   const sidecarDirNames: readonly string[] = wordsByAyah
     ? ["words", "letters"]
     : INCLUDE_WORDS_SIDECARS
@@ -1427,28 +1428,13 @@ async function buildRiwayahMushaf(
     }
   }
 
-  const pushManifestFile = (relativePath: string, moveToTarget: boolean, srcPath: string): void => {
-    const sha256 = computeFileSha256(srcPath);
-    const size = statSync(srcPath).size;
-    if (moveToTarget) {
-      const dest = join(targetDir, relativePath);
-      mkdirSync(join(dest, ".."), { recursive: true });
-      renameSync(srcPath, dest);
-    }
-    manifestFiles.push({
-      name: relativePath,
-      download_url: `${RESOURCES_BASE_URL}/resources/mushaf/${spec.id}/${relativePath}`,
-      sha256,
-      size,
-    });
+  const baseMetadata: Record<string, unknown> = {
+    riwayah: spec.text_key,
+    pages: qvpFiles.length,
+    has_tajweed_sidecars: Boolean(wordsByAyah),
+    ...spec.metadata,
   };
-
-  for (const fileName of qvpFiles) {
-    pushManifestFile(fileName, !ARCHIVE_MODE, join(qvpWorkDir, fileName));
-  }
-  for (const relativePath of sidecarFiles) {
-    pushManifestFile(relativePath, !ARCHIVE_MODE, join(qvpWorkDir, relativePath));
-  }
+  const upgradeNote = EXPLICIT_UPGRADE_NOTE ?? spec.upgrade_note;
 
   if (ARCHIVE_MODE) {
     const archiveName = `${spec.id}.zip`;
@@ -1464,26 +1450,82 @@ async function buildRiwayahMushaf(
     return {
       id: spec.id,
       type: "mushaf",
-      name_ar: spec.name_ar,
-      description_ar: spec.description_ar,
-      version: RESOURCE_VERSION,
-      archive: true,
-      archive_url: `${RESOURCES_BASE_URL}/resources/mushaf/${spec.id}/${archiveName}`,
-      archive_sha256: archiveSha256,
-      archive_size: archiveSize,
-      files: manifestFiles,
+      name: spec.name_ar,
+      description: spec.description_ar,
+      version: EXPLICIT_RESOURCE_VERSION ?? 1,
+      ...(upgradeNote ? { upgrade_note: upgradeNote } : {}),
+      metadata: baseMetadata,
+      files: [
+        {
+          name: archiveName,
+          archive: true,
+          url: `${RESOURCES_BASE_URL}/resources/mushaf/${spec.id}/${archiveName}`,
+          sha256: archiveSha256,
+          size: archiveSize,
+        },
+      ],
     };
+  }
+
+  const manifestFiles: ManifestFile[] = [];
+  const pushManifestFile = (relativePath: string, srcPath: string): void => {
+    const sha256 = computeFileSha256(srcPath);
+    const size = statSync(srcPath).size;
+    const dest = join(targetDir, relativePath);
+    mkdirSync(join(dest, ".."), { recursive: true });
+    renameSync(srcPath, dest);
+    manifestFiles.push({
+      name: relativePath,
+      archive: false,
+      url: `${RESOURCES_BASE_URL}/resources/mushaf/${spec.id}/${relativePath}`,
+      sha256,
+      size,
+    });
+  };
+
+  for (const fileName of qvpFiles) {
+    pushManifestFile(fileName, join(qvpWorkDir, fileName));
+  }
+  for (const relativePath of sidecarFiles) {
+    pushManifestFile(relativePath, join(qvpWorkDir, relativePath));
   }
 
   return {
     id: spec.id,
     type: "mushaf",
-    name_ar: spec.name_ar,
-    description_ar: spec.description_ar,
-    version: RESOURCE_VERSION,
-    archive: false,
+    name: spec.name_ar,
+    description: spec.description_ar,
+    version: EXPLICIT_RESOURCE_VERSION ?? 1,
+    ...(upgradeNote ? { upgrade_note: upgradeNote } : {}),
+    metadata: baseMetadata,
     files: manifestFiles,
   };
+}
+
+function resolveNextEntry(
+  entry: ManifestResource,
+  existing: ManifestResource | undefined,
+): ManifestResource {
+  const mergedMetadata = existing?.metadata || entry.metadata
+    ? { ...(existing?.metadata ?? {}), ...(entry.metadata ?? {}) }
+    : undefined;
+  const nextBase: ManifestResource = {
+    ...entry,
+    ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
+  };
+  if (EXPLICIT_RESOURCE_VERSION !== undefined) {
+    return { ...nextBase, version: EXPLICIT_RESOURCE_VERSION };
+  }
+  const prevVer = typeof existing?.version === "number" && Number.isFinite(existing.version)
+    ? existing.version
+    : 0;
+  if (!existing || prevVer <= 0) {
+    return { ...nextBase, version: 1 };
+  }
+  const sameHashes =
+    existing.files.length === entry.files.length &&
+    existing.files.every((f, idx) => f.sha256 === entry.files[idx]?.sha256 && f.name === entry.files[idx]?.name);
+  return { ...nextBase, version: sameHashes ? prevVer : prevVer + 1 };
 }
 
 function rewriteResourcesManifest(mushafEntries: ManifestResource[]): void {
@@ -1497,12 +1539,16 @@ function rewriteResourcesManifest(mushafEntries: ManifestResource[]): void {
     }
   }
 
+  const existingByKey = new Map(existingResources.map((r) => [`${r.type}/${r.id}`, r]));
+  const versionedEntries = mushafEntries.map((entry) =>
+    resolveNextEntry(entry, existingByKey.get(`${entry.type}/${entry.id}`)),
+  );
   const builtKeys = new Set(mushafEntries.map((r) => `${r.type}/${r.id}`));
   const preserved = existingResources.filter((r) => !builtKeys.has(`${r.type}/${r.id}`));
 
   const manifest: ResourcesManifest = {
-    version: 1,
-    resources: [...preserved, ...mushafEntries],
+    version: 2,
+    resources: [...preserved, ...versionedEntries],
   };
 
   const tempManifestPath = `${MANIFEST_PATH}.tmp`;

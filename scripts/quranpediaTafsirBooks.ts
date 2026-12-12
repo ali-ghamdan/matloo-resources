@@ -73,7 +73,8 @@ interface RawQuranpediaDump {
 
 interface ManifestFile {
   name: string;
-  download_url: string;
+  archive: boolean;
+  url: string;
   sha256: string;
   size: number;
 }
@@ -81,13 +82,11 @@ interface ManifestFile {
 interface ManifestResource {
   id: string;
   type: string;
-  name_ar: string;
-  description_ar: string;
-  version: string;
-  archive: boolean;
-  archive_url?: string;
-  archive_sha256?: string;
-  archive_size?: number;
+  name: string;
+  description: string;
+  version: number;
+  upgrade_note?: string;
+  metadata?: Record<string, unknown>;
   files: ManifestFile[];
 }
 
@@ -456,14 +455,20 @@ function buildTafsirSqlite(book: AllowedTafsirBook, dump: RawQuranpediaDump): {
     const manifestEntry: ManifestResource = {
       id: book.slug,
       type: "tafsir",
-      name_ar: book.book_name,
-      description_ar: book.description_ar,
-      version: resourceVersion,
-      archive: false,
+      name: book.book_name,
+      description: book.description_ar,
+      version: 1,
+      metadata: {
+        author: book.book_author || rawAuthorName || "غير معروف",
+        language: rawLanguage,
+        verse_count: verseCount,
+        source_version: resourceVersion,
+      },
       files: [
         {
           name: fileName,
-          download_url: `${RESOURCES_BASE_URL}/resources/tafsir/${book.slug}/${fileName}`,
+          archive: false,
+          url: `${RESOURCES_BASE_URL}/resources/tafsir/${book.slug}/${fileName}`,
           sha256,
           size,
         },
@@ -490,12 +495,25 @@ function rewriteResourcesManifest(tafsirEntries: ManifestResource[]): void {
     }
   }
 
+  const existingByKey = new Map(existingResources.map((r) => [`${r.type}/${r.id}`, r]));
+  const versionedEntries = tafsirEntries.map((entry) => {
+    const existing = existingByKey.get(`${entry.type}/${entry.id}`);
+    const prevVer = typeof existing?.version === "number" && Number.isFinite(existing.version) ? existing.version : 0;
+    if (!existing || prevVer <= 0) {
+      return entry;
+    }
+    const sameHashes =
+      existing.files.length === entry.files.length &&
+      existing.files.every((f, idx) => f.sha256 === entry.files[idx]?.sha256 && f.name === entry.files[idx]?.name);
+    return { ...entry, version: sameHashes ? prevVer : prevVer + 1 };
+  });
+
   const builtKeys = new Set(tafsirEntries.map((r) => `${r.type}/${r.id}`));
   const preserved = existingResources.filter((r) => !builtKeys.has(`${r.type}/${r.id}`));
 
   const manifest: ResourcesManifest = {
-    version: 1,
-    resources: [...preserved, ...tafsirEntries],
+    version: 2,
+    resources: [...preserved, ...versionedEntries],
   };
 
   const tempManifestPath = `${MANIFEST_PATH}.tmp`;
