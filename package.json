@@ -7,6 +7,7 @@
   "scripts": {
     "tafsir:quranpedia": "bun run scripts/quranpediaTafsirBooks.ts",
     "mushaf:riwayat": "bun run scripts/quranwsRiwayatMushafs.ts",
+    "mushaf:previews": "bun run scripts/generateMushafPreviews.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test"
   },
@@ -19,6 +20,7 @@
   "devDependencies": {
     "@quran.ws/engine": "^0.11.0",
     "@types/bun": "latest",
+    "sharp": "^0.35.6",
     "typescript": "^5.7.2"
   }
 }

@@ -1,9 +1,23 @@
 declare module "@quran.ws/engine" {
+  export interface QvpWord {
+    index: number;
+    surah: number;
+    ayah: number;
+  }
+
   export interface QvpPage {
+    readonly words: QvpWord[];
     attachWords(words: Record<string, unknown>): number;
     attachLetters(bytes: Uint8Array): boolean;
     hasLetters(): boolean;
     style(selector: unknown, color: string): number;
+    setDefaultColor(color: string | number): void;
+    theme(options: Record<string, unknown>): number;
+    buildPaths(): unknown[];
+    cropSvg(
+      target: string | number | number[],
+      options?: { pad?: number; keepAyahMarks?: boolean; background?: string | null },
+    ): string | null;
     free(): void;
   }
 

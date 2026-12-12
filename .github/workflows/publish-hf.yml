@@ -83,6 +83,10 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.target == 'mushaf' || inputs.target == 'all' }}
         run: bun run mushaf:riwayat
 
+      - name: Build mushaf previews
+        if: ${{ github.event_name == 'push' || inputs.target == 'mushaf' || inputs.target == 'all' }}
+        run: bun run mushaf:previews
+
       - name: Build Quranpedia tafsir SQLite files
         if: ${{ github.event_name == 'push' || inputs.target == 'tafsir' || inputs.target == 'all' }}
         run: bun run tafsir:quranpedia
@@ -107,4 +111,12 @@ jobs:
               repo_type="dataset",
               commit_message="Update generated resources from GitHub Actions",
           )
+          if os.path.isdir("assets/mushaf_previews"):
+              api.upload_folder(
+                  folder_path="assets/mushaf_previews",
+                  path_in_repo="assets/mushaf_previews",
+                  repo_id=os.environ["HF_REPO_ID"],
+                  repo_type="dataset",
+                  commit_message="Update mushaf preview images from GitHub Actions",
+              )
           EOF

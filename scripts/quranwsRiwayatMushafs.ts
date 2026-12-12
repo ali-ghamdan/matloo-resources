@@ -1432,6 +1432,7 @@ async function buildRiwayahMushaf(
     riwayah: spec.text_key,
     pages: qvpFiles.length,
     has_tajweed_sidecars: Boolean(wordsByAyah),
+    preview_url: `${RESOURCES_BASE_URL}/assets/mushaf_previews/${spec.id}.webp`,
     ...spec.metadata,
   };
   const upgradeNote = EXPLICIT_UPGRADE_NOTE ?? spec.upgrade_note;
